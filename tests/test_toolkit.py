@@ -16,12 +16,15 @@ Tests are organized into categories:
 """
 
 import unittest
+from unittest.mock import patch
 import tempfile
+import shutil
 import sys
 import os
 from pathlib import Path
 import subprocess
 import json
+from argparse import Namespace
 
 # Add parent directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent / "python_scripts"))
@@ -444,6 +447,511 @@ class TestTorrentCache(unittest.TestCase):
         self.assertEqual(metadata, {"movies": []})
 
 
+try:
+    from worktree import (
+        WorktreeConfig,
+        get_worktrees_dir,
+        resolve_remote,
+        get_git_root,
+        parse_worktree_list,
+        get_managed_worktrees,
+        get_branch_context,
+        cmd_create,
+        cmd_teardown,
+    )
+    WORKTREE_AVAILABLE = True
+except ImportError:
+    WORKTREE_AVAILABLE = False
+
+
+def _git(*args, cwd):
+    """Helper to run git commands in tests."""
+    result = subprocess.run(
+        ["git"] + list(args),
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)} failed: {result.stderr.strip()}")
+    return result
+
+
+def _init_repo(path: Path):
+    """Initialize a git repo with an initial commit on 'main' branch."""
+    path.mkdir(parents=True, exist_ok=True)
+    _git("init", "-b", "main", cwd=path)
+    _git("config", "user.email", "test@test.com", cwd=path)
+    _git("config", "user.name", "Test", cwd=path)
+    (path / "README.md").write_text("initial")
+    _git("add", "README.md", cwd=path)
+    _git("commit", "-m", "initial commit", cwd=path)
+
+
+class TestWorktreeConfig(unittest.TestCase):
+    """Test WorktreeConfig loading from .worktree.json"""
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+        self.repo_path = Path(self.tmpdir) / "repo"
+        self.repo_path.mkdir()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmpdir)
+
+    @unittest.skipUnless(WORKTREE_AVAILABLE, "worktree module not available")
+    def test_defaults_when_no_file(self):
+        """Config should use defaults when no .worktree.json exists"""
+        config = WorktreeConfig(self.repo_path)
+        self.assertFalse(config.has_config_file)
+        self.assertEqual(config.default_base, "main")
+        self.assertEqual(config.default_remote, "auto")
+        self.assertEqual(config.copy_files, [".env"])
+        self.assertIsNone(config.setup_command)
+        self.assertIsNone(config.cleanup_command)
+
+    @unittest.skipUnless(WORKTREE_AVAILABLE, "worktree module not available")
+    def test_loads_from_file(self):
+        """Config should load values from .worktree.json"""
+        config_data = {
+            "copy_files": [".env", "CLAUDE.md"],
+            "default_base": "develop",
+            "default_remote": "upstream",
+            "setup_command": "npm install",
+            "cleanup_command": "rm -rf node_modules",
+        }
+        (self.repo_path / ".worktree.json").write_text(json.dumps(config_data))
+
+        config = WorktreeConfig(self.repo_path)
+        self.assertTrue(config.has_config_file)
+        self.assertEqual(config.default_base, "develop")
+        self.assertEqual(config.default_remote, "upstream")
+        self.assertEqual(config.copy_files, [".env", "CLAUDE.md"])
+        self.assertEqual(config.setup_command, "npm install")
+        self.assertEqual(config.cleanup_command, "rm -rf node_modules")
+
+    @unittest.skipUnless(WORKTREE_AVAILABLE, "worktree module not available")
+    def test_invalid_json_falls_back_to_defaults(self):
+        """Invalid JSON should fall back to defaults"""
+        (self.repo_path / ".worktree.json").write_text("{not valid json")
+
+        config = WorktreeConfig(self.repo_path)
+        self.assertTrue(config.has_config_file)
+        self.assertEqual(config.default_base, "main")
+        self.assertEqual(config.copy_files, [".env"])
+
+    @unittest.skipUnless(WORKTREE_AVAILABLE, "worktree module not available")
+    def test_partial_config_uses_defaults_for_missing(self):
+        """Partial config should use defaults for missing keys"""
+        (self.repo_path / ".worktree.json").write_text('{"default_base": "develop"}')
+
+        config = WorktreeConfig(self.repo_path)
+        self.assertEqual(config.default_base, "develop")
+        self.assertEqual(config.default_remote, "auto")
+        self.assertEqual(config.copy_files, [".env"])
+
+
+class TestWorktreeGitOperations(unittest.TestCase):
+    """Tests for git-level worktree operations using real temp repos."""
+
+    def setUp(self):
+        if not WORKTREE_AVAILABLE:
+            self.skipTest("worktree module not available")
+        self.tmpdir = tempfile.mkdtemp()
+        self.repo_path = Path(self.tmpdir) / "test-repo"
+        _init_repo(self.repo_path)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmpdir)
+
+    def test_get_git_root(self):
+        """get_git_root should return the repo root"""
+        root = get_git_root(self.repo_path)
+        self.assertEqual(root, self.repo_path)
+
+    def test_get_git_root_from_subdir(self):
+        """get_git_root should resolve from a subdirectory"""
+        subdir = self.repo_path / "src" / "lib"
+        subdir.mkdir(parents=True)
+        root = get_git_root(subdir)
+        self.assertEqual(root, self.repo_path)
+
+    def test_resolve_remote_auto_prefers_upstream(self):
+        """Auto mode should prefer 'upstream' when it exists"""
+        _git("remote", "add", "origin", "https://example.com/origin.git", cwd=self.repo_path)
+        _git("remote", "add", "upstream", "https://example.com/upstream.git", cwd=self.repo_path)
+        self.assertEqual(resolve_remote(self.repo_path, "auto"), "upstream")
+
+    def test_resolve_remote_auto_falls_back_to_origin(self):
+        """Auto mode should fall back to 'origin' when no upstream"""
+        _git("remote", "add", "origin", "https://example.com/origin.git", cwd=self.repo_path)
+        self.assertEqual(resolve_remote(self.repo_path, "auto"), "origin")
+
+    def test_resolve_remote_explicit(self):
+        """Explicit remote name should be returned as-is"""
+        self.assertEqual(resolve_remote(self.repo_path, "myremote"), "myremote")
+
+    def test_parse_worktree_list(self):
+        """Should parse the main worktree from porcelain output"""
+        worktrees = parse_worktree_list(self.repo_path)
+        self.assertGreaterEqual(len(worktrees), 1)
+        main_wt = worktrees[0]
+        self.assertEqual(main_wt["path"], str(self.repo_path))
+        self.assertIn("head", main_wt)
+        self.assertIn("branch", main_wt)
+
+    def test_create_and_list_worktree(self):
+        """Creating a worktree should make it appear in the managed list"""
+        worktrees_dir = get_worktrees_dir(self.repo_path)
+        wt_path = worktrees_dir / "test-branch"
+        worktrees_dir.mkdir(parents=True)
+
+        _git("worktree", "add", "-b", "test-branch", str(wt_path), "HEAD", cwd=self.repo_path)
+
+        managed = get_managed_worktrees(self.repo_path)
+        self.assertEqual(len(managed), 1)
+        self.assertEqual(managed[0]["branch"], "test-branch")
+        self.assertEqual(managed[0]["path"], str(wt_path))
+
+        # Cleanup
+        _git("worktree", "remove", str(wt_path), cwd=self.repo_path)
+
+    def test_get_branch_context_ahead_behind(self):
+        """Should report commits ahead and behind"""
+        _git("checkout", "-b", "feature", cwd=self.repo_path)
+        (self.repo_path / "feature.txt").write_text("feature")
+        _git("add", "feature.txt", cwd=self.repo_path)
+        _git("commit", "-m", "feature commit", cwd=self.repo_path)
+
+        _git("checkout", "main", cwd=self.repo_path)
+        (self.repo_path / "main-change.txt").write_text("main")
+        _git("add", "main-change.txt", cwd=self.repo_path)
+        _git("commit", "-m", "main commit", cwd=self.repo_path)
+
+        config = WorktreeConfig(self.repo_path)
+        info = get_branch_context(self.repo_path, "feature", config)
+
+        self.assertEqual(info["commits_ahead"], 1)
+        self.assertEqual(info["commits_behind"], 1)
+        self.assertFalse(info["merged_into_base"])
+
+    def test_get_branch_context_merged(self):
+        """Should detect a fully merged branch"""
+        _git("checkout", "-b", "merged-branch", cwd=self.repo_path)
+        (self.repo_path / "merged.txt").write_text("merged")
+        _git("add", "merged.txt", cwd=self.repo_path)
+        _git("commit", "-m", "merged commit", cwd=self.repo_path)
+
+        _git("checkout", "main", cwd=self.repo_path)
+        _git("merge", "merged-branch", cwd=self.repo_path)
+
+        config = WorktreeConfig(self.repo_path)
+        info = get_branch_context(self.repo_path, "merged-branch", config)
+
+        self.assertTrue(info["merged_into_base"])
+        self.assertEqual(info["commits_ahead"], 0)
+
+    def test_get_branch_context_not_pushed(self):
+        """Should detect branch is not pushed to remote"""
+        _git("checkout", "-b", "local-only", cwd=self.repo_path)
+
+        config = WorktreeConfig(self.repo_path)
+        info = get_branch_context(self.repo_path, "local-only", config)
+
+        self.assertFalse(info["pushed_to_remote"])
+
+
+class TestWorktreeCreate(unittest.TestCase):
+    """Test the create command with real git repos."""
+
+    def setUp(self):
+        if not WORKTREE_AVAILABLE:
+            self.skipTest("worktree module not available")
+        self.tmpdir = tempfile.mkdtemp()
+        self.repo_path = Path(self.tmpdir) / "test-repo"
+        _init_repo(self.repo_path)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmpdir)
+
+    def test_create_worktree(self):
+        """create should produce a working worktree directory with the right branch"""
+        args = Namespace(
+            branch="feature-x", base=None, repo=str(self.repo_path),
+            setup=False, json=True,
+        )
+        cmd_create(args)
+
+        wt_path = get_worktrees_dir(self.repo_path) / "feature-x"
+        self.assertTrue(wt_path.exists())
+        self.assertTrue((wt_path / "README.md").exists())
+
+        # Verify the branch was created and is checked out in the worktree
+        result = _git("rev-parse", "--abbrev-ref", "HEAD", cwd=wt_path)
+        self.assertEqual(result.stdout.strip(), "feature-x")
+
+    def test_create_copies_configured_files(self):
+        """create should copy files listed in .worktree.json"""
+        # Create a config and a file to copy
+        (self.repo_path / ".worktree.json").write_text(
+            json.dumps({"copy_files": [".env"]})
+        )
+        (self.repo_path / ".env").write_text("SECRET=123")
+
+        args = Namespace(
+            branch="with-env", base=None, repo=str(self.repo_path),
+            setup=False, json=True,
+        )
+        cmd_create(args)
+
+        wt_path = get_worktrees_dir(self.repo_path) / "with-env"
+        copied = wt_path / ".env"
+        self.assertTrue(copied.exists())
+        self.assertEqual(copied.read_text(), "SECRET=123")
+
+    def test_create_fails_if_branch_exists(self):
+        """create should fail if the worktree path already exists"""
+        args = Namespace(
+            branch="dupe", base=None, repo=str(self.repo_path),
+            setup=False, json=True,
+        )
+        cmd_create(args)
+
+        with self.assertRaises(SystemExit):
+            cmd_create(args)
+
+
+class TestWorktreeTeardown(unittest.TestCase):
+    """Test teardown command behavior with real git repos.
+
+    These tests mock builtins.input (the real user interaction boundary)
+    rather than internal functions, so they survive refactors of the
+    prompting mechanism. Multi-prompt flows use side_effect=[...] to
+    control each prompt independently.
+    """
+
+    def setUp(self):
+        if not WORKTREE_AVAILABLE:
+            self.skipTest("worktree module not available")
+        self.tmpdir = tempfile.mkdtemp()
+        self.repo_path = Path(self.tmpdir) / "test-repo"
+        _init_repo(self.repo_path)
+        self.worktrees_dir = get_worktrees_dir(self.repo_path)
+        self.worktrees_dir.mkdir(parents=True)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmpdir)
+
+    def _create_worktree(self, branch):
+        """Helper to create a worktree for testing."""
+        wt_path = self.worktrees_dir / branch
+        _git("worktree", "add", "-b", branch, str(wt_path), "HEAD", cwd=self.repo_path)
+        return wt_path
+
+    def _teardown_args(self, branch=None, path=None, delete_branch=False, force=False, json_output=False):
+        """Build args Namespace matching the teardown argparser.
+
+        NOTE: If you add a flag to the teardown subparser, add it here too —
+        otherwise tests will fail with AttributeError, signalling the mismatch.
+        """
+        return Namespace(
+            branch=branch,
+            path=path,
+            repo=str(self.repo_path),
+            delete_branch=delete_branch,
+            force=force,
+            json=json_output,
+        )
+
+    def _branch_exists(self, branch):
+        """Check if a git branch exists in the repo."""
+        result = subprocess.run(
+            ["git", "branch", "--list", branch],
+            cwd=self.repo_path, capture_output=True, text=True,
+        )
+        return branch in result.stdout
+
+    # --- Clean worktree removal ---
+
+    def test_clean_worktree_removed(self):
+        """Clean worktree should be removed without any user input"""
+        wt_path = self._create_worktree("clean-branch")
+
+        args = self._teardown_args(branch="clean-branch", json_output=True)
+        cmd_teardown(args)
+
+        self.assertFalse(wt_path.exists())
+
+    # --- Dirty worktree confirmation ---
+
+    def test_dirty_worktree_removed_when_confirmed(self):
+        """Dirty worktree should be removed when user confirms, branch kept when declined"""
+        wt_path = self._create_worktree("dirty-branch")
+        (wt_path / "untracked.txt").write_text("dirty")
+
+        # Prompt 1: "Force remove anyway?" → y
+        # Prompt 2: "Delete branch?" → n  (we want to test removal, not branch deletion)
+        args = self._teardown_args(branch="dirty-branch")
+        with patch("builtins.input", side_effect=["y", "n"]):
+            cmd_teardown(args)
+
+        self.assertFalse(wt_path.exists())
+        self.assertTrue(self._branch_exists("dirty-branch"))
+
+    def test_dirty_worktree_preserved_when_denied(self):
+        """Dirty worktree should be preserved when user declines"""
+        wt_path = self._create_worktree("dirty-branch")
+        (wt_path / "untracked.txt").write_text("dirty")
+
+        # Prompt 1: "Force remove anyway?" → n  (aborts before branch prompt)
+        args = self._teardown_args(branch="dirty-branch")
+        with patch("builtins.input", return_value="n"):
+            with self.assertRaises(SystemExit) as ctx:
+                cmd_teardown(args)
+            self.assertEqual(ctx.exception.code, 1)
+
+        self.assertTrue(wt_path.exists())
+
+    def test_dirty_worktree_lists_problematic_files(self):
+        """Should show the actual modified/untracked file names"""
+        wt_path = self._create_worktree("dirty-show")
+        (wt_path / "new-file.txt").write_text("untracked")
+        (wt_path / "README.md").write_text("modified")
+
+        args = self._teardown_args(branch="dirty-show")
+        import io
+        captured = io.StringIO()
+        with patch("builtins.input", side_effect=["y", "n"]), \
+             patch("sys.stderr", captured):
+            cmd_teardown(args)
+
+        output = captured.getvalue()
+        self.assertIn("new-file.txt", output)
+        self.assertIn("README.md", output)
+
+    # --- Non-interactive modes (--force, --json) ---
+
+    def test_force_removes_dirty_worktree_without_prompting(self):
+        """--force should remove dirty worktree without any user input"""
+        wt_path = self._create_worktree("dirty-branch")
+        (wt_path / "untracked.txt").write_text("dirty")
+
+        args = self._teardown_args(branch="dirty-branch", force=True, json_output=True)
+        with patch("builtins.input", side_effect=AssertionError("should not prompt")):
+            cmd_teardown(args)
+
+        self.assertFalse(wt_path.exists())
+
+    def test_json_removes_dirty_worktree_without_prompting(self):
+        """--json should remove dirty worktree and skip all prompts"""
+        wt_path = self._create_worktree("dirty-branch")
+        (wt_path / "untracked.txt").write_text("dirty")
+
+        args = self._teardown_args(branch="dirty-branch", json_output=True)
+        with patch("builtins.input", side_effect=AssertionError("should not prompt")):
+            cmd_teardown(args)
+
+        self.assertFalse(wt_path.exists())
+
+    # --- Branch deletion ---
+
+    def test_delete_branch_flag_deletes_branch(self):
+        """--delete-branch should remove worktree and delete the branch"""
+        self._create_worktree("to-delete")
+        _git("merge", "to-delete", cwd=self.repo_path)
+
+        args = self._teardown_args(branch="to-delete", delete_branch=True, json_output=True)
+        cmd_teardown(args)
+
+        self.assertFalse(self._branch_exists("to-delete"))
+
+    def test_interactive_branch_deletion_accepted(self):
+        """User confirming branch deletion should delete the branch"""
+        self._create_worktree("offer-delete")
+        _git("merge", "offer-delete", cwd=self.repo_path)
+
+        # Clean worktree → only prompt is branch deletion → y
+        args = self._teardown_args(branch="offer-delete")
+        with patch("builtins.input", return_value="y"):
+            cmd_teardown(args)
+
+        self.assertFalse(self._branch_exists("offer-delete"))
+
+    def test_interactive_branch_deletion_declined(self):
+        """User declining branch deletion should keep the branch"""
+        self._create_worktree("keep-branch")
+
+        # Clean worktree → only prompt is branch deletion → n
+        args = self._teardown_args(branch="keep-branch")
+        with patch("builtins.input", return_value="n"):
+            cmd_teardown(args)
+
+        self.assertTrue(self._branch_exists("keep-branch"))
+
+    def test_unmerged_branch_force_delete_accepted(self):
+        """Unmerged branch: user says yes to delete, yes to force-delete"""
+        wt_path = self._create_worktree("unmerged")
+        (wt_path / "feature.txt").write_text("work")
+        _git("add", "feature.txt", cwd=wt_path)
+        _git("commit", "-m", "unmerged work", cwd=wt_path)
+
+        # Clean worktree removal, then:
+        # Prompt 1: "Delete branch 'unmerged'?" → y
+        # git branch -d fails (not merged), then:
+        # Prompt 2: "Branch not fully merged. Force delete 'unmerged'?" → y
+        args = self._teardown_args(branch="unmerged")
+        with patch("builtins.input", side_effect=["y", "y"]):
+            cmd_teardown(args)
+
+        self.assertFalse(self._branch_exists("unmerged"))
+
+    def test_unmerged_branch_force_delete_declined(self):
+        """Unmerged branch: user says yes to delete but no to force-delete"""
+        wt_path = self._create_worktree("unmerged")
+        (wt_path / "feature.txt").write_text("work")
+        _git("add", "feature.txt", cwd=wt_path)
+        _git("commit", "-m", "unmerged work", cwd=wt_path)
+
+        # Prompt 1: "Delete branch 'unmerged'?" → y
+        # Prompt 2: "Branch not fully merged. Force delete?" → n
+        args = self._teardown_args(branch="unmerged")
+        with patch("builtins.input", side_effect=["y", "n"]):
+            cmd_teardown(args)
+
+        self.assertTrue(self._branch_exists("unmerged"))
+
+    # --- Branch context output ---
+
+    def test_branch_context_shown_before_delete_prompt(self):
+        """Should show commits ahead/behind before asking to delete"""
+        wt_path = self._create_worktree("ctx-branch")
+        (wt_path / "feature.txt").write_text("feature work")
+        _git("add", "feature.txt", cwd=wt_path)
+        _git("commit", "-m", "feature commit", cwd=wt_path)
+
+        args = self._teardown_args(branch="ctx-branch")
+        import io
+        captured = io.StringIO()
+        with patch("builtins.input", return_value="n"), \
+             patch("sys.stdout", captured):
+            cmd_teardown(args)
+
+        output = captured.getvalue()
+        self.assertIn("ctx-branch", output)
+        self.assertIn("1 commit ahead", output)
+
+    # --- Teardown by path ---
+
+    def test_teardown_by_path(self):
+        """--path should work as alternative to branch name"""
+        wt_path = self._create_worktree("path-test")
+
+        args = self._teardown_args(path=str(wt_path), json_output=True)
+        cmd_teardown(args)
+
+        self.assertFalse(wt_path.exists())
+
+
 def run_tests(verbosity=2):
     """
     Run all tests
@@ -466,6 +974,10 @@ def run_tests(verbosity=2):
     suite.addTests(loader.loadTestsFromTestCase(TestDependencies))
     suite.addTests(loader.loadTestsFromTestCase(TestIntegration))
     suite.addTests(loader.loadTestsFromTestCase(TestTorrentCache))
+    suite.addTests(loader.loadTestsFromTestCase(TestWorktreeConfig))
+    suite.addTests(loader.loadTestsFromTestCase(TestWorktreeGitOperations))
+    suite.addTests(loader.loadTestsFromTestCase(TestWorktreeCreate))
+    suite.addTests(loader.loadTestsFromTestCase(TestWorktreeTeardown))
 
     # Run tests
     runner = unittest.TextTestRunner(verbosity=verbosity)

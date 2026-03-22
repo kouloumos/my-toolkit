@@ -248,6 +248,65 @@ def cmd_create(args):
             print(f"\n  Tip: Run 'my-toolkit worktree init' to create a .worktree.json config")
 
 
+def get_branch_context(repo_path: Path, branch_name: str, config: "WorktreeConfig") -> Dict:
+    """Gather context about a branch relative to the base branch."""
+    base = config.default_base
+    remote = resolve_remote(repo_path, config.default_remote)
+    info: Dict = {"base": base, "remote": remote}
+
+    # Commits ahead of base
+    try:
+        result = git("log", "--oneline", f"{base}..{branch_name}", cwd=repo_path, check=False)
+        if result.returncode == 0:
+            commits = [l for l in result.stdout.strip().splitlines() if l]
+            info["commits_ahead"] = len(commits)
+        else:
+            info["commits_ahead"] = None
+    except Exception:
+        info["commits_ahead"] = None
+
+    # Commits behind base
+    try:
+        result = git("log", "--oneline", f"{branch_name}..{base}", cwd=repo_path, check=False)
+        if result.returncode == 0:
+            commits = [l for l in result.stdout.strip().splitlines() if l]
+            info["commits_behind"] = len(commits)
+        else:
+            info["commits_behind"] = None
+    except Exception:
+        info["commits_behind"] = None
+
+    # Check if branch has been pushed to remote
+    try:
+        result = git("branch", "-r", "--list", f"{remote}/{branch_name}", cwd=repo_path, check=False)
+        info["pushed_to_remote"] = bool(result.stdout.strip())
+    except Exception:
+        info["pushed_to_remote"] = None
+
+    # Check if fully merged into base
+    try:
+        result = git("branch", "--merged", base, cwd=repo_path, check=False)
+        if result.returncode == 0:
+            merged_branches = [b.strip().lstrip("* ") for b in result.stdout.splitlines()]
+            info["merged_into_base"] = branch_name in merged_branches
+        else:
+            info["merged_into_base"] = None
+    except Exception:
+        info["merged_into_base"] = None
+
+    return info
+
+
+def confirm(prompt: str) -> bool:
+    """Ask user for yes/no confirmation."""
+    try:
+        answer = input(f"{prompt} [y/N] ").strip().lower()
+        return answer in ("y", "yes")
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return False
+
+
 def cmd_teardown(args):
     """Remove a worktree."""
     repo_path = resolve_repo(args.repo)
@@ -283,20 +342,76 @@ def cmd_teardown(args):
     # Remove worktree
     try:
         git("worktree", "remove", str(worktree_path), cwd=repo_path)
-    except RuntimeError as e:
-        if not args.json:
-            print(f"Warning: {e}", file=sys.stderr)
-            print("Attempting force removal...", file=sys.stderr)
-        git("worktree", "remove", "--force", str(worktree_path), cwd=repo_path)
+    except RuntimeError:
+        # Worktree has modified/untracked files — show them and ask
+        if args.json or args.force:
+            git("worktree", "remove", "--force", str(worktree_path), cwd=repo_path)
+        else:
+            # Gather the dirty/untracked files
+            dirty_files = []
+            try:
+                status = git("status", "--porcelain", cwd=worktree_path, check=False)
+                if status.returncode == 0 and status.stdout.strip():
+                    dirty_files = status.stdout.strip().splitlines()
+            except Exception:
+                pass
 
-    # Delete branch if requested
+            if dirty_files:
+                print(f"\nWorktree contains modified/untracked files:", file=sys.stderr)
+                for f in dirty_files:
+                    print(f"  {f}", file=sys.stderr)
+                print()
+            else:
+                print(f"\nWorktree contains uncommitted changes.", file=sys.stderr)
+
+            if not confirm("Force remove anyway?"):
+                print("Aborted.", file=sys.stderr)
+                sys.exit(1)
+
+            git("worktree", "remove", "--force", str(worktree_path), cwd=repo_path)
+
+    # Delete branch
     branch_deleted = False
-    if args.delete_branch and branch_name:
-        try:
-            git("branch", "-d", branch_name, cwd=repo_path)
-            branch_deleted = True
-        except RuntimeError:
-            print(f"Warning: Branch '{branch_name}' not fully merged, skipping deletion", file=sys.stderr)
+    if branch_name:
+        if args.delete_branch:
+            # Explicitly requested — just do it
+            try:
+                git("branch", "-d", branch_name, cwd=repo_path)
+                branch_deleted = True
+            except RuntimeError:
+                print(f"Warning: Branch '{branch_name}' not fully merged, skipping deletion", file=sys.stderr)
+        elif not args.json:
+            # Offer to delete with context
+            branch_info = get_branch_context(repo_path, branch_name, config)
+            context_parts = []
+            if branch_info.get("merged_into_base"):
+                context_parts.append(f"fully merged into {branch_info['base']}")
+            else:
+                if branch_info.get("commits_ahead") is not None:
+                    n = branch_info["commits_ahead"]
+                    context_parts.append(f"{n} commit{'s' if n != 1 else ''} ahead of {branch_info['base']}")
+                if branch_info.get("commits_behind") is not None:
+                    n = branch_info["commits_behind"]
+                    if n > 0:
+                        context_parts.append(f"{n} behind")
+            if branch_info.get("pushed_to_remote"):
+                context_parts.append(f"pushed to {branch_info['remote']}")
+            elif branch_info.get("pushed_to_remote") is False:
+                context_parts.append("not pushed to remote")
+
+            if context_parts:
+                print(f"\nBranch '{branch_name}': {', '.join(context_parts)}")
+            if confirm(f"Delete branch '{branch_name}'?"):
+                try:
+                    git("branch", "-d", branch_name, cwd=repo_path)
+                    branch_deleted = True
+                except RuntimeError:
+                    # Not fully merged — offer force delete
+                    if confirm(f"Branch not fully merged. Force delete '{branch_name}'?"):
+                        git("branch", "-D", branch_name, cwd=repo_path)
+                        branch_deleted = True
+                    else:
+                        print(f"Branch '{branch_name}' kept.")
 
     result = {
         "removed": str(worktree_path),
@@ -474,8 +589,14 @@ Examples:
   my-toolkit worktree land feature-x
   my-toolkit worktree land feature-x --teardown
 
-  # Teardown by branch name
+  # Teardown (will prompt if worktree has changes, and offer branch deletion)
+  my-toolkit worktree teardown feature-x
+
+  # Teardown and delete branch without prompting
   my-toolkit worktree teardown feature-x --delete-branch
+
+  # Force-remove without confirmation (skips dirty-files prompt)
+  my-toolkit worktree teardown feature-x --force
 
   # Teardown by path
   my-toolkit worktree teardown --path /path/to/repo-worktrees/feature-x
@@ -513,6 +634,7 @@ The create command fetches the latest base branch from the remote before creatin
     p_teardown.add_argument("--path", help="Full path to the worktree to remove (alternative to branch name)")
     p_teardown.add_argument("--repo", help="Path to the git repository (default: auto-detect)")
     p_teardown.add_argument("--delete-branch", action="store_true", help="Also delete the branch")
+    p_teardown.add_argument("--force", action="store_true", help="Force remove without confirmation if worktree has changes")
     p_teardown.add_argument("--json", action="store_true", help="Output JSON for scripting")
 
     # land
