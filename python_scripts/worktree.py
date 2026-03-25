@@ -265,34 +265,12 @@ def get_branch_context(repo_path: Path, branch_name: str, config: "WorktreeConfi
     except Exception:
         info["commits_ahead"] = None
 
-    # Commits behind base
-    try:
-        result = git("log", "--oneline", f"{branch_name}..{base}", cwd=repo_path, check=False)
-        if result.returncode == 0:
-            commits = [l for l in result.stdout.strip().splitlines() if l]
-            info["commits_behind"] = len(commits)
-        else:
-            info["commits_behind"] = None
-    except Exception:
-        info["commits_behind"] = None
-
-    # Check if branch has been pushed to remote
+    # Check if branch exists on remote
     try:
         result = git("branch", "-r", "--list", f"{remote}/{branch_name}", cwd=repo_path, check=False)
-        info["pushed_to_remote"] = bool(result.stdout.strip())
+        info["on_remote"] = bool(result.stdout.strip())
     except Exception:
-        info["pushed_to_remote"] = None
-
-    # Check if fully merged into base
-    try:
-        result = git("branch", "--merged", base, cwd=repo_path, check=False)
-        if result.returncode == 0:
-            merged_branches = [b.strip().lstrip("* ") for b in result.stdout.splitlines()]
-            info["merged_into_base"] = branch_name in merged_branches
-        else:
-            info["merged_into_base"] = None
-    except Exception:
-        info["merged_into_base"] = None
+        info["on_remote"] = None
 
     return info
 
@@ -384,20 +362,13 @@ def cmd_teardown(args):
             # Offer to delete with context
             branch_info = get_branch_context(repo_path, branch_name, config)
             context_parts = []
-            if branch_info.get("merged_into_base"):
-                context_parts.append(f"fully merged into {branch_info['base']}")
-            else:
-                if branch_info.get("commits_ahead") is not None:
-                    n = branch_info["commits_ahead"]
-                    context_parts.append(f"{n} commit{'s' if n != 1 else ''} ahead of {branch_info['base']}")
-                if branch_info.get("commits_behind") is not None:
-                    n = branch_info["commits_behind"]
-                    if n > 0:
-                        context_parts.append(f"{n} behind")
-            if branch_info.get("pushed_to_remote"):
-                context_parts.append(f"pushed to {branch_info['remote']}")
-            elif branch_info.get("pushed_to_remote") is False:
-                context_parts.append("not pushed to remote")
+            if branch_info.get("commits_ahead") is not None:
+                n = branch_info["commits_ahead"]
+                context_parts.append(f"{n} commit{'s' if n != 1 else ''} ahead of {branch_info['base']}")
+            if branch_info.get("on_remote"):
+                context_parts.append(f"also on {branch_info['remote']}")
+            elif branch_info.get("on_remote") is False:
+                context_parts.append("local only")
 
             if context_parts:
                 print(f"\nBranch '{branch_name}': {', '.join(context_parts)}")

@@ -616,27 +616,20 @@ class TestWorktreeGitOperations(unittest.TestCase):
         # Cleanup
         _git("worktree", "remove", str(wt_path), cwd=self.repo_path)
 
-    def test_get_branch_context_ahead_behind(self):
-        """Should report commits ahead and behind"""
+    def test_get_branch_context_commits_ahead(self):
+        """Should report commits ahead of base"""
         _git("checkout", "-b", "feature", cwd=self.repo_path)
         (self.repo_path / "feature.txt").write_text("feature")
         _git("add", "feature.txt", cwd=self.repo_path)
         _git("commit", "-m", "feature commit", cwd=self.repo_path)
 
-        _git("checkout", "main", cwd=self.repo_path)
-        (self.repo_path / "main-change.txt").write_text("main")
-        _git("add", "main-change.txt", cwd=self.repo_path)
-        _git("commit", "-m", "main commit", cwd=self.repo_path)
-
         config = WorktreeConfig(self.repo_path)
         info = get_branch_context(self.repo_path, "feature", config)
 
         self.assertEqual(info["commits_ahead"], 1)
-        self.assertEqual(info["commits_behind"], 1)
-        self.assertFalse(info["merged_into_base"])
 
-    def test_get_branch_context_merged(self):
-        """Should detect a fully merged branch"""
+    def test_get_branch_context_zero_ahead_when_merged(self):
+        """Branch merged into base should show 0 commits ahead"""
         _git("checkout", "-b", "merged-branch", cwd=self.repo_path)
         (self.repo_path / "merged.txt").write_text("merged")
         _git("add", "merged.txt", cwd=self.repo_path)
@@ -648,17 +641,16 @@ class TestWorktreeGitOperations(unittest.TestCase):
         config = WorktreeConfig(self.repo_path)
         info = get_branch_context(self.repo_path, "merged-branch", config)
 
-        self.assertTrue(info["merged_into_base"])
         self.assertEqual(info["commits_ahead"], 0)
 
-    def test_get_branch_context_not_pushed(self):
-        """Should detect branch is not pushed to remote"""
+    def test_get_branch_context_local_only(self):
+        """Branch not on remote should report on_remote=False"""
         _git("checkout", "-b", "local-only", cwd=self.repo_path)
 
         config = WorktreeConfig(self.repo_path)
         info = get_branch_context(self.repo_path, "local-only", config)
 
-        self.assertFalse(info["pushed_to_remote"])
+        self.assertFalse(info["on_remote"])
 
 
 class TestWorktreeCreate(unittest.TestCase):
@@ -939,6 +931,7 @@ class TestWorktreeTeardown(unittest.TestCase):
         output = captured.getvalue()
         self.assertIn("ctx-branch", output)
         self.assertIn("1 commit ahead", output)
+        self.assertIn("local only", output)
 
     # --- Teardown by path ---
 
