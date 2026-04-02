@@ -10,6 +10,7 @@ configuration via .worktree.json in the repo root.
 
 import argparse
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -73,6 +74,15 @@ def resolve_remote(repo_path: Path, configured: str) -> str:
     if "upstream" in remotes:
         return "upstream"
     return "origin"
+
+
+def _is_local_ref(ref: str) -> bool:
+    """Check if ref is a local-only reference (SHA, FETCH_HEAD, etc.)."""
+    if re.fullmatch(r'[0-9a-f]{7,40}', ref):
+        return True
+    if ref in ('FETCH_HEAD', 'HEAD', 'ORIG_HEAD', 'MERGE_HEAD'):
+        return True
+    return False
 
 
 def git(*args, cwd: Optional[Path] = None, check: bool = True) -> subprocess.CompletedProcess:
@@ -181,15 +191,18 @@ def cmd_create(args):
     worktrees_dir.mkdir(parents=True, exist_ok=True)
 
     # Fetch latest base branch from remote before creating
-    remote_base = f"{remote}/{base}"
-    try:
-        if not args.json:
-            print(f"Fetching {remote_base}...")
-        git("fetch", remote, base, cwd=repo_path)
-    except RuntimeError as e:
-        print(f"Warning: Could not fetch {remote_base}: {e}", file=sys.stderr)
-        print(f"Creating worktree from local {base} instead.", file=sys.stderr)
+    if _is_local_ref(base):
         remote_base = base
+    else:
+        remote_base = f"{remote}/{base}"
+        try:
+            if not args.json:
+                print(f"Fetching {remote_base}...")
+            git("fetch", remote, base, cwd=repo_path)
+        except RuntimeError as e:
+            print(f"Warning: Could not fetch {remote_base}: {e}", file=sys.stderr)
+            print(f"Creating worktree from local {base} instead.", file=sys.stderr)
+            remote_base = base
 
     try:
         git("worktree", "add", "-b", branch, str(worktree_path), remote_base, cwd=repo_path)
@@ -547,6 +560,13 @@ Examples:
   my-toolkit worktree create feature-x
   my-toolkit worktree create feature-x --base develop
 
+  # Create from a fetched PR (FETCH_HEAD, SHA, HEAD also work)
+  git fetch upstream pull/123/head
+  my-toolkit worktree create pr-123 --base FETCH_HEAD
+
+  # Create from a specific commit
+  my-toolkit worktree create investigate --base 2cc9f8b
+
   # Create with explicit repo
   my-toolkit worktree create feature-x --repo /path/to/repo
 
@@ -594,7 +614,7 @@ The create command fetches the latest base branch from the remote before creatin
     # create
     p_create = subparsers.add_parser("create", help="Create a new worktree")
     p_create.add_argument("branch", help="Name for the new branch")
-    p_create.add_argument("--base", help="Base branch (default: main, or from .worktree.json)")
+    p_create.add_argument("--base", help="Base branch or local ref (branch, SHA, FETCH_HEAD, HEAD). Default: main or from .worktree.json")
     p_create.add_argument("--repo", help="Path to the git repository (default: auto-detect)")
     p_create.add_argument("--setup", action="store_true", help="Run the project's setup command after creation")
     p_create.add_argument("--json", action="store_true", help="Output JSON for scripting")

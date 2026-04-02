@@ -458,6 +458,7 @@ try:
         get_branch_context,
         cmd_create,
         cmd_teardown,
+        _is_local_ref,
     )
     WORKTREE_AVAILABLE = True
 except ImportError:
@@ -651,6 +652,135 @@ class TestWorktreeGitOperations(unittest.TestCase):
         info = get_branch_context(self.repo_path, "local-only", config)
 
         self.assertFalse(info["on_remote"])
+
+
+class TestIsLocalRef(unittest.TestCase):
+    """Test _is_local_ref detection of local-only references."""
+
+    @unittest.skipUnless(WORKTREE_AVAILABLE, "worktree module not available")
+    def test_fetch_head(self):
+        self.assertTrue(_is_local_ref("FETCH_HEAD"))
+
+    @unittest.skipUnless(WORKTREE_AVAILABLE, "worktree module not available")
+    def test_head(self):
+        self.assertTrue(_is_local_ref("HEAD"))
+
+    @unittest.skipUnless(WORKTREE_AVAILABLE, "worktree module not available")
+    def test_orig_head(self):
+        self.assertTrue(_is_local_ref("ORIG_HEAD"))
+
+    @unittest.skipUnless(WORKTREE_AVAILABLE, "worktree module not available")
+    def test_merge_head(self):
+        self.assertTrue(_is_local_ref("MERGE_HEAD"))
+
+    @unittest.skipUnless(WORKTREE_AVAILABLE, "worktree module not available")
+    def test_short_sha(self):
+        self.assertTrue(_is_local_ref("2cc9f8b"))
+
+    @unittest.skipUnless(WORKTREE_AVAILABLE, "worktree module not available")
+    def test_full_sha(self):
+        self.assertTrue(_is_local_ref("a" * 40))
+
+    @unittest.skipUnless(WORKTREE_AVAILABLE, "worktree module not available")
+    def test_branch_name_not_local(self):
+        self.assertFalse(_is_local_ref("main"))
+
+    @unittest.skipUnless(WORKTREE_AVAILABLE, "worktree module not available")
+    def test_feature_branch_not_local(self):
+        self.assertFalse(_is_local_ref("fix/some-feature"))
+
+    @unittest.skipUnless(WORKTREE_AVAILABLE, "worktree module not available")
+    def test_hex_too_short(self):
+        """6-char hex should not match (minimum is 7)"""
+        self.assertFalse(_is_local_ref("abcdef"))
+
+    @unittest.skipUnless(WORKTREE_AVAILABLE, "worktree module not available")
+    def test_hex_with_uppercase_not_local(self):
+        """Uppercase hex chars are not valid git SHAs"""
+        self.assertFalse(_is_local_ref("ABCDEF1"))
+
+
+class TestWorktreeCreateLocalRef(unittest.TestCase):
+    """Test creating worktrees from local refs (FETCH_HEAD, SHA)."""
+
+    def setUp(self):
+        if not WORKTREE_AVAILABLE:
+            self.skipTest("worktree module not available")
+        self.tmpdir = tempfile.mkdtemp()
+        self.repo_path = Path(self.tmpdir) / "test-repo"
+        _init_repo(self.repo_path)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmpdir)
+
+    def test_create_from_head(self):
+        """create --base HEAD should work without fetching a remote"""
+        args = Namespace(
+            branch="from-head", base="HEAD", repo=str(self.repo_path),
+            setup=False, json=True,
+        )
+        cmd_create(args)
+
+        wt_path = get_worktrees_dir(self.repo_path) / "from-head"
+        self.assertTrue(wt_path.exists())
+        result = _git("rev-parse", "--abbrev-ref", "HEAD", cwd=wt_path)
+        self.assertEqual(result.stdout.strip(), "from-head")
+
+    def test_create_from_sha(self):
+        """create --base <sha> should work without fetching a remote"""
+        # Get the current HEAD sha
+        sha_result = _git("rev-parse", "HEAD", cwd=self.repo_path)
+        sha = sha_result.stdout.strip()
+
+        args = Namespace(
+            branch="from-sha", base=sha, repo=str(self.repo_path),
+            setup=False, json=True,
+        )
+        cmd_create(args)
+
+        wt_path = get_worktrees_dir(self.repo_path) / "from-sha"
+        self.assertTrue(wt_path.exists())
+
+        # Verify it points to the same commit
+        wt_sha = _git("rev-parse", "HEAD", cwd=wt_path).stdout.strip()
+        self.assertEqual(wt_sha, sha)
+
+    def test_create_from_short_sha(self):
+        """create --base <short-sha> should work without fetching a remote"""
+        sha_result = _git("rev-parse", "--short", "HEAD", cwd=self.repo_path)
+        short_sha = sha_result.stdout.strip()
+
+        args = Namespace(
+            branch="from-short-sha", base=short_sha, repo=str(self.repo_path),
+            setup=False, json=True,
+        )
+        cmd_create(args)
+
+        wt_path = get_worktrees_dir(self.repo_path) / "from-short-sha"
+        self.assertTrue(wt_path.exists())
+
+    def test_create_from_fetch_head(self):
+        """create --base FETCH_HEAD should work when FETCH_HEAD exists"""
+        # Set up a "remote" repo to fetch from so FETCH_HEAD exists
+        remote_path = Path(self.tmpdir) / "remote-repo"
+        _init_repo(remote_path)
+        (remote_path / "remote-file.txt").write_text("remote content")
+        _git("add", "remote-file.txt", cwd=remote_path)
+        _git("commit", "-m", "remote commit", cwd=remote_path)
+
+        # Fetch from the remote into our repo
+        _git("fetch", str(remote_path), "main", cwd=self.repo_path)
+
+        args = Namespace(
+            branch="from-fetch-head", base="FETCH_HEAD", repo=str(self.repo_path),
+            setup=False, json=True,
+        )
+        cmd_create(args)
+
+        wt_path = get_worktrees_dir(self.repo_path) / "from-fetch-head"
+        self.assertTrue(wt_path.exists())
+        # The worktree should have the remote's file
+        self.assertTrue((wt_path / "remote-file.txt").exists())
 
 
 class TestWorktreeCreate(unittest.TestCase):
@@ -969,6 +1099,8 @@ def run_tests(verbosity=2):
     suite.addTests(loader.loadTestsFromTestCase(TestTorrentCache))
     suite.addTests(loader.loadTestsFromTestCase(TestWorktreeConfig))
     suite.addTests(loader.loadTestsFromTestCase(TestWorktreeGitOperations))
+    suite.addTests(loader.loadTestsFromTestCase(TestIsLocalRef))
+    suite.addTests(loader.loadTestsFromTestCase(TestWorktreeCreateLocalRef))
     suite.addTests(loader.loadTestsFromTestCase(TestWorktreeCreate))
     suite.addTests(loader.loadTestsFromTestCase(TestWorktreeTeardown))
 

@@ -533,6 +533,8 @@ Examples:
   wt bitcoin feature-x        Create worktree immediately
   wt btc feature-x            Use alias "btc" for bitcoin
   wt --last feature-x         Reuse last project
+  wt --last pr-123 -b FETCH_HEAD  Create from fetched PR ref
+  wt bitcoin investigate -b 2cc9f8b  Create from a specific commit
 
 Configuration:
   wt config                   Show current configuration
@@ -545,7 +547,7 @@ List worktrees:
         )
         parser.add_argument("project", nargs="?", help="Project name, alias, or path")
         parser.add_argument("branch", nargs="?", help="Branch name for the worktree")
-        parser.add_argument("--base", "-b", help="Base branch (default: main)")
+        parser.add_argument("--base", "-b", help="Base branch or local ref (branch, SHA, FETCH_HEAD, HEAD). Default: main")
         parser.add_argument("--last", "-l", action="store_true", help="Use last project")
 
         args = parser.parse_args()
