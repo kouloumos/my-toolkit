@@ -333,27 +333,29 @@ def cmd_teardown(args):
     # Remove worktree
     try:
         git("worktree", "remove", str(worktree_path), cwd=repo_path)
-    except RuntimeError:
+    except RuntimeError as e:
         # Worktree has modified/untracked files — show them and ask
         if args.json or args.force:
             git("worktree", "remove", "--force", str(worktree_path), cwd=repo_path)
         else:
-            # Gather the dirty/untracked files
-            dirty_files = []
+            # Show what's dirty in the worktree
+            dirty_lines = []
             try:
-                status = git("status", "--porcelain", cwd=worktree_path, check=False)
+                status = git("status", "--short", cwd=worktree_path, check=False)
                 if status.returncode == 0 and status.stdout.strip():
-                    dirty_files = status.stdout.strip().splitlines()
+                    dirty_lines = status.stdout.strip().splitlines()
             except Exception:
                 pass
 
-            if dirty_files:
-                print(f"\nWorktree contains modified/untracked files:", file=sys.stderr)
-                for f in dirty_files:
-                    print(f"  {f}", file=sys.stderr)
+            if dirty_lines:
+                print(f"\nWorktree contains uncommitted changes:", file=sys.stderr)
+                for line in dirty_lines:
+                    print(f"  {line}", file=sys.stderr)
                 print()
             else:
-                print(f"\nWorktree contains uncommitted changes.", file=sys.stderr)
+                # git status didn't show anything — show git's own error
+                print(f"\n{e}", file=sys.stderr)
+                print()
 
             if not confirm("Force remove anyway?"):
                 print("Aborted.", file=sys.stderr)
