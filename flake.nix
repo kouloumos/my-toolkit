@@ -210,6 +210,7 @@
               media-renamer = lib.mkEnableOption "Enable media-renamer systemd service";
               ebook-organizer = lib.mkEnableOption "Enable ebook-organizer systemd service";
               residential-proxy = lib.mkEnableOption "Enable residential proxy (Squid) systemd service";
+              claude-session-monitor = lib.mkEnableOption "Enable daily Claude Code session expiry notifications";
             };
           };
         };
@@ -316,7 +317,64 @@
                   '';
                 };
               })
+
+              # Claude Code Session Monitor
+              (lib.mkIf config.my-toolkit.services.claude-session-monitor {
+                claude-session-monitor = {
+                  description = "Check Claude Code sessions approaching automatic deletion";
+
+                  path = [
+                    mytoolkitPackage
+                    pkgs.libnotify
+                    pkgs.bash
+                  ];
+
+                  serviceConfig = {
+                    Type = "oneshot";
+                    ExecStart = pkgs.writeShellScript "claude-session-check" ''
+                      output=$(my-toolkit health-check --claude -v 2>&1)
+                      exit_code=$?
+
+                      if [ $exit_code -ne 0 ]; then
+                        critical=$(echo "$output" | grep "^\s*!" | wc -l)
+                        warning=$(echo "$output" | grep "^\s*~" | wc -l)
+                        total=$((critical + warning))
+
+                        # Build a compact summary
+                        body="$total session(s) expiring"
+                        if [ "$critical" -gt 0 ]; then
+                          body="$body ($critical critical)"
+                        fi
+                        body="$body"$'\n'"Run: my-toolkit health-check --claude -v"
+
+                        notify-send \
+                          --urgency=critical \
+                          --app-name="My Toolkit" \
+                          "Claude Code Sessions Expiring" \
+                          "$body"
+                      fi
+                    '';
+                    StandardOutput = "journal";
+                    StandardError = "journal";
+                  };
+                };
+              })
             ];
+
+          # Timers
+          systemd.user.timers = lib.mkMerge [
+            (lib.mkIf config.my-toolkit.services.claude-session-monitor {
+              claude-session-monitor = {
+                description = "Daily check for expiring Claude Code sessions";
+                wantedBy = [ "timers.target" ];
+                timerConfig = {
+                  OnCalendar = "daily";
+                  Persistent = true;
+                  RandomizedDelaySec = "1h";
+                };
+              };
+            })
+          ];
           };
         };
     };

@@ -13,6 +13,7 @@ let
     wl-clipboard # for worktree.py clipboard support
     fzf # for wt.py interactive project picker
     squid # for residential-proxy service (marked insecure, to be replaced later)
+    libnotify # for desktop notifications (claude session monitor)
     # Add other dependencies your scripts need
   ];
 
