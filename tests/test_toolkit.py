@@ -25,6 +25,7 @@ from pathlib import Path
 import subprocess
 import json
 from argparse import Namespace
+from datetime import datetime, timezone, timedelta
 
 # Add parent directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent / "python_scripts"))
@@ -34,6 +35,14 @@ try:
     TOOLKIT_UTILS_AVAILABLE = True
 except ImportError:
     TOOLKIT_UTILS_AVAILABLE = False
+
+try:
+    from importlib import import_module
+    _hc_mod = import_module("health-check")
+    HealthCheck = _hc_mod.HealthCheck
+    HEALTHCHECK_AVAILABLE = True
+except (ImportError, Exception):
+    HEALTHCHECK_AVAILABLE = False
 
 
 class TestConfiguration(unittest.TestCase):
@@ -1075,6 +1084,125 @@ class TestWorktreeTeardown(unittest.TestCase):
         self.assertFalse(wt_path.exists())
 
 
+class TestClaudeSessionExpiry(unittest.TestCase):
+    """Test Claude Code session expiry detection"""
+
+    def setUp(self):
+        if not HEALTHCHECK_AVAILABLE:
+            self.skipTest("health-check module not available")
+
+    def _create_session_file(self, tmpdir, project_name, session_id, days_ago, summary=None):
+        """Helper: create a .jsonl session file with mtime set to `days_ago` days ago.
+        Optionally creates a sessions-index.json with the summary."""
+        import os
+        project_dir = Path(tmpdir) / project_name
+        project_dir.mkdir(parents=True, exist_ok=True)
+        session_file = project_dir / f"{session_id}.jsonl"
+        session_file.write_text("{}\n")
+        # Set mtime to days_ago
+        mtime = (datetime.now(timezone.utc) - timedelta(days=days_ago)).timestamp()
+        os.utime(session_file, (mtime, mtime))
+        # Write index entry for summary lookup
+        if summary:
+            index_file = project_dir / "sessions-index.json"
+            entries = []
+            if index_file.exists():
+                entries = json.loads(index_file.read_text()).get("entries", [])
+            entries.append({"sessionId": session_id, "summary": summary})
+            index_file.write_text(json.dumps({"version": 1, "entries": entries}))
+        return project_dir
+
+    def test_no_sessions_returns_healthy(self):
+        """No session files should return healthy message"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            project_dir = Path(tmpdir) / "project-a"
+            project_dir.mkdir()
+            hc = HealthCheck(verbose=False)
+            result = hc.check_claude_sessions(claude_dir=tmpdir)
+            self.assertIn("healthy", result.lower())
+
+    def test_fresh_sessions_returns_healthy(self):
+        """Sessions well within the cleanup period should be healthy"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            self._create_session_file(tmpdir, "project-a", "id-1", days_ago=5, summary="Recent work")
+            hc = HealthCheck(verbose=False)
+            result = hc.check_claude_sessions(claude_dir=tmpdir)
+            self.assertIn("healthy", result.lower())
+
+    def test_warning_at_7_days(self):
+        """Sessions within 7 days of expiry should trigger warning"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # 25 days old = 5 days remaining (within 7-day warning)
+            self._create_session_file(tmpdir, "project-a", "id-1", days_ago=25, summary="Old session")
+            hc = HealthCheck(verbose=False)
+            with self.assertRaises(Exception) as ctx:
+                hc.check_claude_sessions(claude_dir=tmpdir)
+            self.assertIn("expiring soon", str(ctx.exception).lower())
+
+    def test_critical_at_3_days(self):
+        """Sessions within 3 days of expiry should show critical marker"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # 28 days old = 2 days remaining (within 3-day critical)
+            self._create_session_file(tmpdir, "project-a", "id-1", days_ago=28, summary="Very old session")
+            hc = HealthCheck(verbose=False)
+            with self.assertRaises(Exception) as ctx:
+                hc.check_claude_sessions(claude_dir=tmpdir)
+            self.assertIn("!", str(ctx.exception))
+
+    def test_mixed_sessions_across_projects(self):
+        """Should scan multiple project directories"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            self._create_session_file(tmpdir, "project-a", "id-1", days_ago=2, summary="Fresh")
+            self._create_session_file(tmpdir, "project-b", "id-2", days_ago=27, summary="Expiring")
+            hc = HealthCheck(verbose=False)
+            with self.assertRaises(Exception):
+                hc.check_claude_sessions(claude_dir=tmpdir)
+
+    def test_respects_custom_cleanup_period(self):
+        """Should read cleanupPeriodDays from settings if available"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # 50 days old, but cleanup period is 90 days = 40 days remaining (healthy)
+            self._create_session_file(tmpdir, "project-a", "id-1", days_ago=50, summary="Old but safe")
+            settings_file = Path(tmpdir) / "settings.json"
+            settings_file.write_text(json.dumps({"cleanupPeriodDays": 90}))
+            hc = HealthCheck(verbose=False)
+            result = hc.check_claude_sessions(claude_dir=tmpdir, settings_file=settings_file)
+            self.assertIn("healthy", result.lower())
+
+    def test_already_expired_sessions_are_skipped(self):
+        """Sessions past the cleanup period should not trigger warnings"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # 45 days old = -15 days remaining (already expired)
+            self._create_session_file(tmpdir, "project-a", "id-1", days_ago=45, summary="Long gone")
+            hc = HealthCheck(verbose=False)
+            result = hc.check_claude_sessions(claude_dir=tmpdir)
+            self.assertIn("healthy", result.lower())
+
+    def test_no_claude_dir_returns_not_configured(self):
+        """If ~/.claude/projects doesn't exist, return False (not configured)"""
+        hc = HealthCheck(verbose=False)
+        result = hc.check_claude_sessions(claude_dir="/nonexistent/path")
+        self.assertFalse(result)
+
+    def test_summary_from_index(self):
+        """Should use summary from sessions-index.json when available"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            self._create_session_file(tmpdir, "project-a", "id-1", days_ago=27, summary="My important session")
+            hc = HealthCheck(verbose=False)
+            with self.assertRaises(Exception) as ctx:
+                hc.check_claude_sessions(claude_dir=tmpdir)
+            self.assertIn("My important session", str(ctx.exception))
+
+    def test_sessions_without_index(self):
+        """Should detect sessions even without a sessions-index.json"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # Create .jsonl file without an index
+            self._create_session_file(tmpdir, "project-a", "id-1", days_ago=27)
+            hc = HealthCheck(verbose=False)
+            with self.assertRaises(Exception):
+                hc.check_claude_sessions(claude_dir=tmpdir)
+
+
 def run_tests(verbosity=2):
     """
     Run all tests
@@ -1103,6 +1231,7 @@ def run_tests(verbosity=2):
     suite.addTests(loader.loadTestsFromTestCase(TestWorktreeCreateLocalRef))
     suite.addTests(loader.loadTestsFromTestCase(TestWorktreeCreate))
     suite.addTests(loader.loadTestsFromTestCase(TestWorktreeTeardown))
+    suite.addTests(loader.loadTestsFromTestCase(TestClaudeSessionExpiry))
 
     # Run tests
     runner = unittest.TextTestRunner(verbosity=verbosity)

@@ -16,6 +16,7 @@ import subprocess
 from pathlib import Path
 from typing import Dict, List
 import json
+from datetime import datetime, timezone, timedelta
 
 try:
     import requests
@@ -284,6 +285,130 @@ class HealthCheck:
         else:
             return f"Missing: {', '.join(missing)}"
 
+    def check_claude_sessions(self, claude_dir: str = None, settings_file=None) -> str:
+        """Check Claude Code sessions approaching automatic deletion"""
+        if claude_dir is None:
+            claude_dir = Path.home() / ".claude" / "projects"
+        else:
+            claude_dir = Path(claude_dir)
+
+        if not claude_dir.exists():
+            return False
+
+        # Read cleanup period from settings (default 30 days)
+        cleanup_days = 30
+        if settings_file is None:
+            settings_file = Path.home() / ".claude" / "settings.json"
+        else:
+            settings_file = Path(settings_file)
+
+        if settings_file.exists():
+            try:
+                with open(settings_file, 'r') as f:
+                    settings = json.load(f)
+                    cleanup_days = settings.get("cleanupPeriodDays", 30)
+            except (json.JSONDecodeError, IOError):
+                pass
+
+        now = datetime.now(timezone.utc)
+        total_sessions = 0
+        warning_sessions = []  # 7 days
+        critical_sessions = []  # 3 days
+
+        # Build a lookup of session summaries from index files (where available)
+        session_summaries = {}
+        for index_file in claude_dir.glob("*/sessions-index.json"):
+            try:
+                with open(index_file, 'r') as f:
+                    data = json.load(f)
+                for entry in data.get("entries", []):
+                    sid = entry.get("sessionId", "")
+                    if sid:
+                        session_summaries[sid] = entry.get(
+                            "summary", entry.get("firstPrompt", "")
+                        )[:50]
+            except (json.JSONDecodeError, IOError):
+                continue
+
+        # Scan all .jsonl session files and use filesystem mtime for age
+        for session_file in claude_dir.glob("*/*.jsonl"):
+            mtime = session_file.stat().st_mtime
+            modified = datetime.fromtimestamp(mtime, tz=timezone.utc)
+            age_days = (now - modified).days
+            days_remaining = cleanup_days - age_days
+
+            if days_remaining < 0:
+                continue  # Already expired, skip
+
+            total_sessions += 1
+            session_id = session_file.stem
+            summary = session_summaries.get(session_id, "")
+            project_path = ""
+            if not summary:
+                # Try reading the session title or first user message from the .jsonl
+                first_message = ""
+                try:
+                    with open(session_file, 'r') as f:
+                        for line in f:
+                            entry = json.loads(line)
+                            # Session title entries (set via /rename or auto-generated)
+                            if entry.get("type") in ("custom-title", "ai-title"):
+                                title = entry.get("customTitle", entry.get("aiTitle", ""))
+                                if title:
+                                    summary = title[:50]
+                            # Capture cwd for project path
+                            if not project_path and entry.get("cwd"):
+                                project_path = entry["cwd"]
+                            # Capture first user message as fallback
+                            if not first_message and entry.get("type") == "user":
+                                msg = entry.get("message", {})
+                                if isinstance(msg, dict):
+                                    content = msg.get("content", "")
+                                    if isinstance(content, list):
+                                        content = " ".join(
+                                            b.get("text", "") for b in content
+                                            if isinstance(b, dict) and b.get("type") == "text"
+                                        )
+                                elif isinstance(msg, list):
+                                    content = " ".join(
+                                        b.get("text", "") for b in msg
+                                        if isinstance(b, dict) and b.get("type") == "text"
+                                    )
+                                else:
+                                    content = str(msg)
+                                import re
+                                content = re.sub(r'<[^>]+>', '', content).strip()
+                                content = re.sub(r'\s+', ' ', content).strip()
+                                if content and not content.startswith('[Request interrupted'):
+                                    first_message = content[:50]
+                            # Stop once we have both summary and project_path
+                            if summary and project_path:
+                                break
+                except (json.JSONDecodeError, IOError):
+                    pass
+                if not summary:
+                    summary = first_message or session_id[:12]
+
+            if days_remaining <= 3:
+                critical_sessions.append((summary, days_remaining, session_id, project_path))
+            elif days_remaining <= 7:
+                warning_sessions.append((summary, days_remaining, session_id, project_path))
+
+        if not critical_sessions and not warning_sessions:
+            return f"{total_sessions} session(s) across all projects, all healthy"
+
+        # Build error message with details
+        lines = []
+        expiring_count = len(critical_sessions) + len(warning_sessions)
+        lines.append(f"{expiring_count} session(s) expiring soon")
+        for summary, days, sid, path in critical_sessions:
+            lines.append(f"    ! \"{summary}\" -- expires in {days} day(s)!")
+            lines.append(f"      cd {path} && claude -r {sid}")
+        for summary, days, sid, path in warning_sessions:
+            lines.append(f"    ~ \"{summary}\" -- expires in {days} day(s)")
+            lines.append(f"      cd {path} && claude -r {sid}")
+        raise Exception("\n".join(lines))
+
     def run_all_checks(self):
         """Run all health checks"""
         print("=" * 60)
@@ -315,6 +440,11 @@ class HealthCheck:
         # Dependencies
         print("📦 Dependencies:")
         self.check("Required packages", self.check_dependencies)
+        print()
+
+        # Claude Code
+        print("\U0001f916 Claude Code:")
+        self.check("Session health", self.check_claude_sessions)
         print()
 
         # Summary
@@ -418,6 +548,12 @@ Exit codes:
         help="Only run network-related checks"
     )
 
+    parser.add_argument(
+        "--claude",
+        action="store_true",
+        help="Only run Claude Code session checks"
+    )
+
     args = parser.parse_args()
 
     checker = HealthCheck(verbose=args.verbose)
@@ -443,6 +579,13 @@ Exit codes:
         checker.check("Proxy connectivity", checker.check_proxy_connectivity)
         checker.check("IP address change", checker.check_ip_change)
         checker.check("YTS API access", checker.check_yts_access)
+        print()
+        exit_code = 1 if checker.errors else 0
+    elif args.claude:
+        print("Running Claude Code session checks...")
+        print()
+        print("\U0001f916 Claude Code:")
+        checker.check("Session health", checker.check_claude_sessions)
         print()
         exit_code = 1 if checker.errors else 0
     else:
