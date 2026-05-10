@@ -517,12 +517,14 @@ This command checks:
   - YTS API accessibility
   - Torrent cache status
   - Required dependencies
+  - Claude Code session expiry status
 
 Examples:
   health-check.py              # Run all checks
   health-check.py -v           # Verbose output
   health-check.py --proxy      # Only check proxy
   health-check.py --network    # Only check network
+  health-check.py --claude     # Only check Claude Code sessions
 
 Exit codes:
   0 - All checks passed or only warnings
