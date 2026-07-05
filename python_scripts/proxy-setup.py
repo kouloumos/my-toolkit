@@ -204,7 +204,7 @@ request_timeout 300 seconds
         print("0. Checking Squid service status...")
         try:
             result = subprocess.run(
-                ["systemctl", "is-active", "residential-proxy"],
+                ["systemctl", "--user", "is-active", "residential-proxy"],
                 capture_output=True,
                 text=True,
                 timeout=2
@@ -213,8 +213,8 @@ request_timeout 300 seconds
                 print(f"   ✓ Service is running")
             else:
                 print(f"   ✗ Service is not running")
-                print(f"   Start with: sudo systemctl start residential-proxy")
-                print(f"   Check logs: journalctl -u residential-proxy -n 50")
+                print(f"   Start with: systemctl --user start residential-proxy")
+                print(f"   Check logs: journalctl --user -u residential-proxy -n 50")
                 sys.exit(1)
         except FileNotFoundError:
             print(f"   ⚠ Cannot check service status (systemctl not available)")
@@ -243,7 +243,7 @@ request_timeout 300 seconds
                 print(f"   ✓ Port {local_port} is listening")
             else:
                 print(f"   ✗ Port {local_port} is not listening")
-                print(f"   Check Squid logs: journalctl -u residential-proxy")
+                print(f"   Check Squid logs: journalctl --user -u residential-proxy")
                 sys.exit(1)
         except Exception as e:
             print(f"   ⚠ Port check failed: {e}")
@@ -270,8 +270,8 @@ request_timeout 300 seconds
         except requests.exceptions.ProxyError as e:
             print(f"   ✗ Proxy connection failed: {e}")
             print("\n   Troubleshooting:")
-            print("     1. Check if Squid is running: systemctl status residential-proxy")
-            print("     2. Check Squid logs: journalctl -u residential-proxy -n 50")
+            print("     1. Check if Squid is running: systemctl --user status residential-proxy")
+            print("     2. Check Squid logs: journalctl --user -u residential-proxy -n 50")
             print("     3. Verify squid.conf syntax: squid -k parse -f ~/.config/my-toolkit/squid.conf")
             print("     4. Test residential proxy directly:")
             print(f"        curl -x {config.get('residential_proxy_url')} https://api.ipify.org")
@@ -350,7 +350,7 @@ request_timeout 300 seconds
         # Check if service is running
         try:
             result = subprocess.run(
-                ["systemctl", "is-active", "residential-proxy"],
+                ["systemctl", "--user", "is-active", "residential-proxy"],
                 capture_output=True,
                 text=True
             )
@@ -358,7 +358,7 @@ request_timeout 300 seconds
                 print("  Service: ✓ Running")
             else:
                 print("  Service: ✗ Not running")
-                print("  Start with: sudo systemctl start residential-proxy")
+                print("  Start with: systemctl --user start residential-proxy")
         except:
             print("  Service: Unknown (systemctl not available)")
 
