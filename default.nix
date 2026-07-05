@@ -178,6 +178,11 @@ EOF
     # Install my-toolkit command
     cp ${mytoolkit}/bin/my-toolkit $out/bin/
     chmod +x $out/bin/my-toolkit
+
+    # Wrap the dispatcher so scripts it execs inherit the bundled runtime
+    # dependencies (transmission-cli, vlc, bubblewrap, etc.). Without this,
+    # child scripts only see the ambient PATH and fail to find their tools.
+    wrapProgram $out/bin/my-toolkit --prefix PATH : ${pkgs.lib.makeBinPath dependencies}
   '';
   
   meta = with pkgs.lib; {
