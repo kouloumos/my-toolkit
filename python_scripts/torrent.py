@@ -364,7 +364,7 @@ class TorrentManager:
                 ]
             else:
                 cmd = [
-                    "my-toolkit", "download-torrent",
+                    "my-toolkit", "download-torrent.sh",
                     "--no-subtitles",
                     "-d", str(download_dir),
                     magnet_url
