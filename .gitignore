@@ -13,3 +13,6 @@ result
 # IDE
 **/.vscode/
 **/.idea/
+
+# Local design docs / working notes (specs & plans kept out of the repo)
+docs/
