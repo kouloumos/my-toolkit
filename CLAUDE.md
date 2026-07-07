@@ -434,17 +434,17 @@ Note: Additional important information.
 ### Checklist for New Scripts
 
 - [ ] Script created with proper structure (see patterns above)
-- [ ] Uses `toolkit_utils.py` for shared functionality
+- [ ] **Manifest entry added to `tools.nix`** (name, lang, src, runtimeInputs, app, summary)
+- [ ] Uses `toolkit_utils.py` for shared functionality (Python)
 - [ ] Help text with examples (`--help`)
 - [ ] Error handling with user-friendly messages
-- [ ] Added to appropriate directory (`shell_scripts/` or `python_scripts/`)
 - [ ] Made executable (`chmod +x`)
-- [ ] Dependencies added to `default.nix`
-- [ ] Flake app created (if shareable)
+- [ ] **Verified via the built package, not just dev mode:** `nix flake check` passes
+      (the `smoke-<name>` check confirms the tool runs with only its declared
+      `runtimeInputs` on PATH — this is what catches missing-dependency regressions)
+- [ ] `nix run .#<name>` works if it's a user-facing app
 - [ ] Unit tests added (if reusable logic)
-- [ ] Health check added (if service-dependent)
 - [ ] Documentation updated (main README + directory README)
-- [ ] Tested in development mode (`nix develop`)
 
 ### Checklist for New Services
 

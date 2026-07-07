@@ -135,7 +135,6 @@
           inputsFrom = [ self.packages.${system}.default ];
 
           shellHook = ''
-            export MY_TOOLKIT_DEV_MODE=1
             # Try using system certs first, fallback to Nix certs
             export SSL_CERT_FILE="/etc/ssl/certs/ca-certificates.crt"
             export NIX_SSL_CERT_FILE="/etc/ssl/certs/ca-certificates.crt"
@@ -145,7 +144,7 @@
             echo "🛠️  My-Toolkit Development Environment"
             echo "📦 Run scripts directly: my-toolkit <script-name> [args]"
             echo "📝 Available scripts: my-toolkit list"
-            echo "⚡ Changes to scripts are immediately available!"
+            echo "🔁 After editing a script, re-run via 'nix run .#<name>' to pick up changes"
             echo ""
             echo "⚠️  Note: Squid is marked as insecure (will be replaced in future)"
             echo ""
