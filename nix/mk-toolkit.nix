@@ -47,7 +47,29 @@ let
     else throw "tools.nix: unknown lang '${e.lang}' for '${name}'";
 
   tools = lib.mapAttrs mkTool manifest;
+
+  names = lib.concatStringsSep " " (lib.attrNames manifest);
+
+  dispatcher = pkgs.writeShellApplication {
+    name = "my-toolkit";
+    runtimeInputs = [ pkgs.coreutils ];   # dirname/readlink/pwd used by the router
+    text = builtins.replaceStrings [ "@NAMES@" ] [ names ]
+      (builtins.readFile ./dispatcher.sh);
+  };
+
+  package = pkgs.symlinkJoin {
+    name = "my-toolkit";
+    paths = (lib.attrValues tools) ++ [ dispatcher ];
+    nativeBuildInputs = [ pkgs.makeWrapper ];
+    postBuild = ''
+      # git-style self-reference: every command (and the dispatcher) can call any
+      # sibling by bare name because the toolkit's own bin/ is on PATH.
+      for f in $out/bin/*; do
+        wrapProgram "$f" --prefix PATH : "$out/bin"
+      done
+    '';
+  };
 in
 {
-  inherit tools pythonEnv;
+  inherit tools pythonEnv package dispatcher;
 }
