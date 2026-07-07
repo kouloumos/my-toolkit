@@ -154,36 +154,17 @@
         #   nix run github:kouloumos/my-toolkit#torrent-search -- "Movie Name"
         #   nix run github:kouloumos/my-toolkit#torrent-watch -- 1
         apps = let
-          mkApp = scriptName: {
+          manifest = import ./tools.nix;
+          pkg = self.packages.${system}.default;
+          appTools = pkgs.lib.filterAttrs (_: e: e.app or false) manifest;
+        in
+          (pkgs.lib.mapAttrs (name: _: {
             type = "app";
-            program = "${pkgs.writeShellScript "run-${scriptName}" ''
-              exec ${self.packages.${system}.default}/bin/my-toolkit ${scriptName} "$@"
-            ''}";
+            program = "${pkg}/bin/${name}";
+          }) appTools)
+          // {
+            default = { type = "app"; program = "${pkg}/bin/my-toolkit"; };
           };
-        in {
-          # Torrent management (unified command)
-          torrent = mkApp "torrent";
-
-          # Utility commands
-          find-subtitles = mkApp "find-subtitles";
-          video2gif = mkApp "video2gif";
-          upload-to-remarkable = mkApp "upload-to-remarkable";
-          book-downloader = mkApp "book-downloader";
-
-          # Development workflow
-          worktree = mkApp "worktree";
-          wt = mkApp "wt";
-
-          # Proxy and diagnostics
-          proxy-setup = mkApp "proxy-setup";
-          health-check = mkApp "health-check";
-
-          # Main my-toolkit command as default app
-          default = {
-            type = "app";
-            program = "${self.packages.${system}.default}/bin/my-toolkit";
-          };
-        };
       }
     )) // {
       # =====================================================================
