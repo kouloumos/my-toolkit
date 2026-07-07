@@ -216,42 +216,44 @@ Don't add:
 
 ## Nix Patterns
 
-### Adding Dependencies
+### Adding a Command (and its dependencies)
 
-#### System Dependencies (in `default.nix`)
+**`tools.nix` is the single source of truth.** Every command is one entry there;
+packaging, dispatch, flake apps, and `nix flake check` are all derived from it via
+`nix/mk-toolkit.nix`. To add a command:
 
-```nix
-dependencies = with pkgs; [
-    existing-package
-    new-package  # for script-name.sh
-];
-```
-
-#### Python Dependencies (in `default.nix`)
+1. Drop the script in `shell_scripts/` or `python_scripts/`.
+2. Add one entry to `tools.nix`:
 
 ```nix
-pythonEnv = pkgs.python311.withPackages (ps: with ps; [
-    existing-package
-    new-package  # for script-name.py
-]);
-```
-
-### Creating Flake Apps
-
-For shareable scripts, add to `flake.nix`:
-
-```nix
-apps = let
-    mkApp = scriptName: { ... };
-in {
-    existing-app = mkApp "existing-app";
-    new-app = mkApp "new-app";  # New app
+my-command = {
+    lang = "shell";                       # or "python"
+    src = ./shell_scripts/my-command.sh;  # command name (key) is kebab-case; src may differ
+    runtimeInputs = p: [ p.ffmpeg ];      # shell runtime deps go HERE (put on PATH at build)
+    app = true;                            # expose as `nix run .#my-command`
+    summary = "One-line description";
 };
 ```
 
+- **Shell runtime dependencies** go in that entry's `runtimeInputs`. Do **not** edit
+  `default.nix` — it is a 5-line delegator to `nix/mk-toolkit.nix`.
+- **Python dependencies** (interim) go in the shared `pythonEnv` list in
+  `nix/mk-toolkit.nix` (currently `requests python-docx subliminal certifi`). A later
+  phase migrates these to a `pyproject.toml` / `buildPythonApplication`.
+- Run `nix flake check` — the generated `smoke-<name>` check confirms your tool runs with
+  only its declared `runtimeInputs` on PATH, catching missing dependencies at build time.
+
+### Flake Apps
+
+Apps are **derived automatically** from `tools.nix`: any entry with `app = true` becomes
+`nix run .#<name>`. Do **not** hand-write `mkApp` entries in `flake.nix`.
+
 ### Adding Systemd Services
 
-For background services, add to `flake.nix` in `nixosModules.default`:
+The service's backing script is a normal `tools.nix` entry (typically `app = false;
+backsService = true;`). Add the service definition to `flake.nix` in `nixosModules.default`,
+referencing the built binary via `mytoolkitPackage` (bound to
+`self.packages.${system}.default`):
 
 ```nix
 options = {
@@ -275,7 +277,7 @@ systemd.user.services = lib.mkMerge [
             path = [ pkgs.dependency1 pkgs.dependency2 ];
 
             serviceConfig = {
-                ExecStart = "${pkgs.callPackage ./default.nix {}}/bin/new-service";
+                ExecStart = "${mytoolkitPackage}/bin/new-service";
                 Restart = "always";
                 RestartSec = "5";
             };
@@ -450,8 +452,8 @@ Note: Additional important information.
 
 - [ ] Service script created
 - [ ] Added to `systemd_services/` directory
-- [ ] Dependencies added to `default.nix`
-- [ ] Service definition added to `flake.nix` in `nixosModules.default`
+- [ ] **Manifest entry added to `tools.nix`** (`app = false; backsService = true;`) with its `runtimeInputs`
+- [ ] Service definition added to `flake.nix` in `nixosModules.default` (ExecStart → `${mytoolkitPackage}/bin/<name>`)
 - [ ] Enable option added to `my-toolkit.services`
 - [ ] Documentation updated
 - [ ] Tested with `systemctl --user status service-name`
