@@ -53,6 +53,7 @@
             src = ./.;
 
             nativeBuildInputs = [
+              pkgs.git
               (pkgs.python313.withPackages (ps: with ps; [
                 requests
                 python-docx
@@ -61,6 +62,8 @@
             ];
 
             buildPhase = ''
+              # Tests that create files under $HOME need a writable home dir
+              export HOME=$TMPDIR
               # Run unit tests
               python3 -m unittest discover -s tests -p "test_*.py" -v
             '';
@@ -78,6 +81,7 @@
             nativeBuildInputs = [ pkgs.python313 ];
           } ''
             echo "Checking Python syntax..."
+            export PYTHONPYCACHEPREFIX="$PWD/__pycache__"
             for script in ${./python_scripts}/*.py; do
               echo "Checking $script"
               ${pkgs.python313}/bin/python3 -m py_compile "$script"
@@ -112,7 +116,11 @@
             mkdir -p $out
             echo "Documentation check passed" > $out/result.txt
           '';
-        };
+        } // (import ./nix/checks.nix {
+          inherit pkgs;
+          manifest = import ./tools.nix;
+          package = self.packages.${system}.default;
+        });
         
         # =====================================================================
         # OVERLAYS - Package overrides for other flakes/projects

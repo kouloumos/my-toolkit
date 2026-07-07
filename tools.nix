@@ -35,7 +35,7 @@
   media-renamer = {
     lang = "shell";
     src = ./systemd_services/media-renamer.sh;
-    runtimeInputs = p: [ ];
+    runtimeInputs = p: [ p.inotify-tools ];
     app = false;
     backsService = true;
     summary = "Media library renamer service";
@@ -43,7 +43,7 @@
   ebook-organizer = {
     lang = "shell";
     src = ./systemd_services/ebook-organizer.sh;
-    runtimeInputs = p: [ ];
+    runtimeInputs = p: [ p.procps p.dbus p.glib ];
     app = false;
     backsService = true;
     summary = "Ebook organizer service";

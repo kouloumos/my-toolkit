@@ -174,19 +174,19 @@ fi
 
 # Check for required commands
 if ! command -v ebook-convert &> /dev/null; then
-    log "Error: ebook-convert command not found. Please install Calibre."
+    log "Error: ebook-convert is not installed. Please install Calibre."
     notify "Error: Calibre is not installed. Please install it to use this script." "$EBOOK_DIR"
     exit 1
 fi
 
 if ! command -v zenity &> /dev/null; then
-    log "Error: zenity command not found. Please install zenity."
+    log "Error: zenity is not installed. Please install zenity."
     notify "Error: zenity is not installed. Please install it to use this script." "$EBOOK_DIR"
     exit 1
 fi
 
 if ! command -v inotifywait &> /dev/null; then
-    log "Error: inotifywait command not found. Please install inotify-tools."
+    log "Error: inotifywait is not installed. Please install inotify-tools."
     notify "Error: inotify-tools is not installed. Please install it to use this script." "$EBOOK_DIR"
     exit 1
 fi
