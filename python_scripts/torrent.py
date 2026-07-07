@@ -355,20 +355,12 @@ class TorrentManager:
             True if download completed successfully
         """
         try:
-            if os.environ.get("MY_TOOLKIT_DEV_MODE") == "1":
-                cmd = [
-                    "./shell_scripts/download-torrent.sh",
-                    "--no-subtitles",
-                    "-d", str(download_dir),
-                    magnet_url
-                ]
-            else:
-                cmd = [
-                    "my-toolkit", "download-torrent.sh",
-                    "--no-subtitles",
-                    "-d", str(download_dir),
-                    magnet_url
-                ]
+            cmd = [
+                "download-torrent",
+                "--no-subtitles",
+                "-d", str(download_dir),
+                magnet_url,
+            ]
 
             actual_path = ""
             process = subprocess.Popen(
@@ -708,18 +700,10 @@ class TorrentManager:
         if with_subtitles:
             print("Searching for subtitles...")
             try:
-                if os.environ.get("MY_TOOLKIT_DEV_MODE") == "1":
-                    subprocess.run([
-                        "python3",
-                        "./python_scripts/find-subtitles.py",
-                        str(video_path)
-                    ], check=False)
-                else:
-                    subprocess.run([
-                        "my-toolkit",
-                        "find-subtitles",
-                        str(video_path)
-                    ], check=False)
+                subprocess.run([
+                    "find-subtitles",
+                    str(video_path),
+                ], check=False)
             except Exception as e:
                 print(f"Warning: Subtitle search failed: {e}")
             print("")
