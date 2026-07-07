@@ -44,25 +44,20 @@ echo "Starting to merge videos..."
 
 # Merge the videos using WebM format
 # Using libvpx-vp9 for video and libopus for audio, which are commonly used in WebM
-ffmpeg -f concat -safe 0 -i "$temp_file" \
+if ffmpeg -f concat -safe 0 -i "$temp_file" \
     -c:v copy -c:a copy \
     -f webm \
-    "$output_file"
-
-# Check if the merge was successful
-if [ $? -eq 0 ]; then
+    "$output_file"; then
     echo "Videos have been successfully merged into $output_file"
 else
     echo "Error occurred during merging. Trying alternative method..."
-    
+
     # Alternative method with re-encoding if direct copy fails
-    ffmpeg -f concat -safe 0 -i "$temp_file" \
+    if ffmpeg -f concat -safe 0 -i "$temp_file" \
         -c:v libvpx-vp9 -c:a libopus \
         -b:v 2M -b:a 128k \
         -f webm \
-        "$output_file"
-    
-    if [ $? -eq 0 ]; then
+        "$output_file"; then
         echo "Videos have been successfully merged using re-encoding into $output_file"
     else
         echo "Error: Failed to merge videos"

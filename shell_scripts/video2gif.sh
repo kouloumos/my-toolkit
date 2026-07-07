@@ -126,10 +126,10 @@ fi
 total_frames=$((duration * fps))
 
 # Adjust FPS if needed to stay under max_frames
-if [ $total_frames -gt $max_frames ]; then
+if [ "$total_frames" -gt "$max_frames" ]; then
     # Calculate new FPS, ensuring it's at least 1
     new_fps=$((max_frames / duration))
-    if [ $new_fps -lt 1 ]; then
+    if [ "$new_fps" -lt 1 ]; then
         echo "Warning: Video is too long for the specified max frames. Using minimum FPS of 1."
         new_fps=1
     else

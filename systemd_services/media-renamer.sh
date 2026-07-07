@@ -37,9 +37,7 @@ handle_screencast() {
     local stable_count=0
 
     while true; do
-        current_size=$(stat -c %s "$DIR/$FILENAME" 2>/dev/null)
-        
-        if [ $? -ne 0 ]; then
+        if ! current_size=$(stat -c %s "$DIR/$FILENAME" 2>/dev/null); then
             log "File no longer exists: $FILENAME. Exiting."
             return
         fi
