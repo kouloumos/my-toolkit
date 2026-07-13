@@ -18,7 +18,7 @@ let
   ];
 
   # Create Python environment with required packages
-  pythonEnv = pkgs.python311.withPackages (ps: with ps; [
+  pythonEnv = pkgs.python313.withPackages (ps: with ps; [
     requests # for book-downloader.py
     python-docx # for txt-to-docx.py
     subliminal # for find-subtitles.py

@@ -53,7 +53,7 @@
             src = ./.;
 
             nativeBuildInputs = [
-              (pkgs.python311.withPackages (ps: with ps; [
+              (pkgs.python313.withPackages (ps: with ps; [
                 requests
                 python-docx
                 subliminal
@@ -75,12 +75,12 @@
 
           # Check that all Python scripts have valid syntax
           python-syntax = pkgs.runCommand "check-python-syntax" {
-            nativeBuildInputs = [ pkgs.python311 ];
+            nativeBuildInputs = [ pkgs.python313 ];
           } ''
             echo "Checking Python syntax..."
             for script in ${./python_scripts}/*.py; do
               echo "Checking $script"
-              ${pkgs.python311}/bin/python3 -m py_compile "$script"
+              ${pkgs.python313}/bin/python3 -m py_compile "$script"
             done
             mkdir -p $out
             echo "All Python scripts have valid syntax" > $out/result.txt
@@ -220,7 +220,7 @@
           # Install packages system-wide using my-toolkit's pre-built package
           environment.systemPackages = [
             mytoolkitPackage
-            pkgs.python311  # Required for Python scripts
+            pkgs.python313  # Required for Python scripts
           ];
 
           # =============================================================
