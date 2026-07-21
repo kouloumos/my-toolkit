@@ -7,6 +7,10 @@ For more information, see:
 https://github.com/bipinkrish/Zlibrary-API/
 """
 
+import json
+import time
+from pathlib import Path
+
 import requests
 
 
@@ -16,6 +20,7 @@ class ZlibraryDomainError(Exception):
 
 class Zlibrary:
     REQUEST_TIMEOUT = 10
+    DOMAIN_CACHE_MAX_AGE = 7 * 24 * 3600  # refresh cached domain list weekly
     # Working domains first; the anti-bot wall on z-library.sk / 1lib.sk
     # blocks non-browser clients (HTTP 513 challenge page).
     # https://www.reddit.com/r/zlibrary/wiki/index/access/
@@ -37,7 +42,7 @@ class Zlibrary:
         if domain is not None:
             self.__candidates = [domain]
         else:
-            self.__candidates = list(self.SEED_DOMAINS)
+            self.__candidates = self.__loadCandidates()
         self.__domain_index = 0
 
         self.__loggedin = False
@@ -67,6 +72,7 @@ class Zlibrary:
         self.__cookies["remix_userid"] = self.__remix_userid
         self.__cookies["remix_userkey"] = self.__remix_userkey
         self.__loggedin = True
+        self.__refreshDomainCache()
         return response
 
     def __login(self, email, password) -> dict[str, str]:
@@ -100,6 +106,44 @@ class Zlibrary:
         self, remix_userid: [int, str], remix_userkey: str
     ) -> dict[str, str]:
         return self.__checkIDandKey(remix_userid, remix_userkey)
+
+    @staticmethod
+    def __domainsCacheFile() -> Path:
+        return Path.home() / ".config" / "my-toolkit" / "zlibrary_domains.json"
+
+    def __loadCandidates(self) -> list:
+        candidates = list(self.SEED_DOMAINS)
+        try:
+            with open(self.__domainsCacheFile()) as f:
+                cached = json.load(f).get("domains", [])
+        except (OSError, json.JSONDecodeError):
+            cached = []
+        for domain in cached:
+            if domain not in candidates:
+                candidates.append(domain)
+        return candidates
+
+    def __refreshDomainCache(self) -> None:
+        cache_file = self.__domainsCacheFile()
+        try:
+            if time.time() - cache_file.stat().st_mtime < self.DOMAIN_CACHE_MAX_AGE:
+                return
+        except OSError:
+            pass  # no cache yet
+        try:
+            response = self.getDomains()
+            domains = [
+                d["domain"]
+                for d in response.get("domains", [])
+                if d.get("contentAvailable")
+            ]
+            if not domains:
+                return
+            cache_file.parent.mkdir(parents=True, exist_ok=True)
+            with open(cache_file, "w") as f:
+                json.dump({"domains": domains, "updated": time.time()}, f)
+        except Exception:
+            pass  # best-effort: failover still works from the seed list
 
     def __requestWithFailover(self, method: str, path: str, **kwargs) -> dict:
         last_error = None
