@@ -388,6 +388,12 @@ Options:
 - `-l, --languages`: Comma-separated list of languages to search for (e.g., 'english,greek,french')
 - `-f, --formats`: Comma-separated list of formats to search for (e.g., 'epub,pdf')
 
+Features:
+- Automatic domain failover: if the default Z-Library domain is blocked or
+  behind an anti-bot wall, the client rotates through known-good domains and
+  caches new ones from the API after login
+  (`~/.config/my-toolkit/zlibrary_domains.json`)
+
 Note: Requires [`Zlibrary.py`](./Zlibrary.py) to be in the same directory.
 
 ### [find-subtitles.py](./find-subtitles.py)
