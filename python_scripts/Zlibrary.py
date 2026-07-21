@@ -10,21 +10,35 @@ https://github.com/bipinkrish/Zlibrary-API/
 import requests
 
 
+class ZlibraryDomainError(Exception):
+    """Raised when no Z-Library domain is reachable"""
+
+
 class Zlibrary:
+    REQUEST_TIMEOUT = 10
+    # Working domains first; the anti-bot wall on z-library.sk / 1lib.sk
+    # blocks non-browser clients (HTTP 513 challenge page).
+    # https://www.reddit.com/r/zlibrary/wiki/index/access/
+    SEED_DOMAINS = ["z-library.ec", "z-lib.gd", "z-library.sk", "1lib.sk"]
+
     def __init__(
         self,
         email: str = None,
         password: str = None,
         remix_userid: [int, str] = None,
         remix_userkey: str = None,
+        domain: str = None,
     ):
         self.__email: str
         self.__name: str
         self.__kindle_email: str
         self.__remix_userid: [int, str]
         self.__remix_userkey: str
-        # https://www.reddit.com/r/zlibrary/wiki/index/access/
-        self.__domain = "z-library.sk"
+        if domain is not None:
+            self.__candidates = [domain]
+        else:
+            self.__candidates = list(self.SEED_DOMAINS)
+        self.__domain_index = 0
 
         self.__loggedin = False
         self.__headers = {
@@ -87,6 +101,33 @@ class Zlibrary:
     ) -> dict[str, str]:
         return self.__checkIDandKey(remix_userid, remix_userkey)
 
+    def __requestWithFailover(self, method: str, path: str, **kwargs) -> dict:
+        last_error = None
+        while self.__domain_index < len(self.__candidates):
+            domain = self.__candidates[self.__domain_index]
+            try:
+                return requests.request(
+                    method,
+                    "https://" + domain + path,
+                    timeout=self.REQUEST_TIMEOUT,
+                    **kwargs,
+                ).json()
+            except (requests.exceptions.RequestException, ValueError) as e:
+                last_error = e
+                self.__domain_index += 1
+                if self.__domain_index < len(self.__candidates):
+                    print(
+                        f"{domain} unreachable, "
+                        f"trying {self.__candidates[self.__domain_index]}..."
+                    )
+        raise ZlibraryDomainError(
+            "All Z-Library domains failed: "
+            + ", ".join(self.__candidates)
+            + f" (last error: {last_error}). See "
+            "https://www.reddit.com/r/zlibrary/wiki/index/access/ "
+            "for current domains."
+        )
+
     def __makePostRequest(
         self, url: str, data: dict = {}, override=False
     ) -> dict[str, str]:
@@ -94,12 +135,13 @@ class Zlibrary:
             print("Not logged in")
             return
 
-        return requests.post(
-            "https://" + self.__domain + url,
+        return self.__requestWithFailover(
+            "post",
+            url,
             data=data,
             cookies=self.__cookies,
             headers=self.__headers,
-        ).json()
+        )
 
     def __makeGetRequest(
         self, url: str, params: dict = {}, cookies=None
@@ -108,12 +150,13 @@ class Zlibrary:
             print("Not logged in")
             return
 
-        return requests.get(
-            "https://" + self.__domain + url,
+        return self.__requestWithFailover(
+            "get",
+            url,
             params=params,
             cookies=self.__cookies if cookies is None else cookies,
             headers=self.__headers,
-        ).json()
+        )
 
     def getProfile(self) -> dict[str, str]:
         return self.__makeGetRequest("/eapi/user/profile")
@@ -288,7 +331,7 @@ class Zlibrary:
         )
 
     def __getImageData(self, url: str) -> requests.Response.content:
-        res = requests.get(url, headers=self.__headers)
+        res = requests.get(url, headers=self.__headers, timeout=self.REQUEST_TIMEOUT)
         if res.status_code == 200:
             return res.content
 
@@ -306,7 +349,7 @@ class Zlibrary:
         headers = self.__headers.copy()
         headers["authority"] = ddl.split("/")[2]
 
-        res = requests.get(ddl, headers=headers)
+        res = requests.get(ddl, headers=headers, timeout=self.REQUEST_TIMEOUT)
         if res.status_code == 200:
             return filename, res.content
 
