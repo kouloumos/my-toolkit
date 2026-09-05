@@ -6,7 +6,7 @@ let
 
   # Interim Python environment (a later task replaces this with buildPythonApplication).
   # Always built via the flake's pinned nixpkgs, where subliminal is not broken.
-  pythonEnv = pkgs.python311.withPackages (ps: with ps; [
+  pythonEnv = pkgs.python313.withPackages (ps: with ps; [
     requests python-docx subliminal certifi
   ]);
 
