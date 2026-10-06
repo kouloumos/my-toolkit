@@ -20,6 +20,9 @@ class ZlibraryDomainError(Exception):
 
 class Zlibrary:
     REQUEST_TIMEOUT = 10
+    # Book files are multi-MB; the 10s probe timeout above is for API/domain
+    # failover and is far too tight for a file transfer.
+    DOWNLOAD_TIMEOUT = 120
     DOMAIN_CACHE_MAX_AGE = 7 * 24 * 3600  # refresh cached domain list weekly
     # Working domains first; the anti-bot wall on z-library.sk / 1lib.sk
     # blocks non-browser clients (HTTP 513 challenge page).
@@ -393,9 +396,17 @@ class Zlibrary:
         headers = self.__headers.copy()
         headers["authority"] = ddl.split("/")[2]
 
-        res = requests.get(ddl, headers=headers, timeout=self.REQUEST_TIMEOUT)
-        if res.status_code == 200:
-            return filename, res.content
+        # This must go through the same proxy as the API calls: the download
+        # link is bound to the session/exit IP that requested it, so fetching it
+        # directly gets refused. Only the timeout is relaxed -- book files are
+        # multi-MB and the 10s probe timeout is far too tight for a transfer.
+        res = requests.get(ddl, headers=headers, timeout=self.DOWNLOAD_TIMEOUT)
+        if res.status_code != 200:
+            raise RuntimeError(
+                f"download refused by {headers['authority']} "
+                f"(HTTP {res.status_code}) for {filename!r}"
+            )
+        return filename, res.content
 
     def downloadBook(self, book: dict[str, str]) -> [(str, bytes), None]:
         return self.__getBookFile(book["id"], book["hash"])
