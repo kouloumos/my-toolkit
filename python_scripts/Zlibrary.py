@@ -24,10 +24,14 @@ class Zlibrary:
     # failover and is far too tight for a file transfer.
     DOWNLOAD_TIMEOUT = 120
     DOMAIN_CACHE_MAX_AGE = 7 * 24 * 3600  # refresh cached domain list weekly
-    # Working domains first; the anti-bot wall on z-library.sk / 1lib.sk
-    # blocks non-browser clients (HTTP 513 challenge page).
+    # Working domains first, each verified against /eapi/user/profile (2026-10-06).
+    # Probe the API path, not the web root: a 200 on "/" is no evidence of a
+    # usable API host. z-lib.id / z-lib.cx / z-lib.mx / z-lib.tv / z-lib.ac /
+    # z-library.uk / zlibrary.ad all serve a Z-Library frontend but no /eapi,
+    # while z-lib.gd and article(s).sk answer the API fine despite a 503 on "/".
+    # z-library.sk and 1lib.sk no longer resolve at all.
     # https://www.reddit.com/r/zlibrary/wiki/index/access/
-    SEED_DOMAINS = ["z-library.ec", "z-lib.gd", "z-library.sk", "1lib.sk"]
+    SEED_DOMAINS = ["z-library.ec", "z-lib.gd", "article.sk", "articles.sk"]
 
     def __init__(
         self,
