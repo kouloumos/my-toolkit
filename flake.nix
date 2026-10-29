@@ -276,8 +276,10 @@
                     Type = "forking";
                     PIDFile = "%h/.cache/my-toolkit/squid/squid.pid";
                     ExecStart = "${pkgs.squid}/bin/squid -f %h/.config/my-toolkit/squid.conf";
-                    ExecReload = "${pkgs.squid}/bin/squid -k reconfigure";
-                    ExecStop = "${pkgs.squid}/bin/squid -k shutdown";
+                    # -k needs -f too: without it squid reads the store's default
+                    # config and looks for the PID file in the wrong place.
+                    ExecReload = "${pkgs.squid}/bin/squid -f %h/.config/my-toolkit/squid.conf -k reconfigure";
+                    ExecStop = "${pkgs.squid}/bin/squid -f %h/.config/my-toolkit/squid.conf -k shutdown";
                     KillMode = "mixed";
                     Restart = "on-failure";
                     RestartSec = "5";
@@ -303,6 +305,17 @@
                       ${pkgs.squid}/bin/squid -z -f $HOME/.config/my-toolkit/squid.conf
                     fi
                   '';
+                };
+
+                # Squid reads /etc/resolv.conf only at startup/reconfigure. When the
+                # network or Tailscale rewrites it, Squid keeps querying the old
+                # resolver, the cache_peer lookup fails, and every CONNECT returns 500.
+                residential-proxy-dns-reload = {
+                  description = "Reload residential proxy after resolv.conf changes";
+                  serviceConfig = {
+                    Type = "oneshot";
+                    ExecStart = "${pkgs.systemd}/bin/systemctl --user try-reload-or-restart residential-proxy.service";
+                  };
                 };
               })
 
@@ -363,6 +376,15 @@
               };
             })
           ];
+
+          # Path watchers
+          systemd.user.paths = lib.mkIf config.my-toolkit.services.residential-proxy {
+            residential-proxy-dns-reload = {
+              description = "Watch resolv.conf for the residential proxy";
+              wantedBy = [ "default.target" ];
+              pathConfig.PathChanged = "/etc/resolv.conf";
+            };
+          };
           };
         };
     };
