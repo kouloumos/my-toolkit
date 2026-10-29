@@ -27,8 +27,13 @@ my-toolkit/
 ├── python_scripts/         # Python utilities with shared toolkit_utils.py
 ├── systemd_services/       # Background services (media-renamer, ebook-organizer)
 ├── tests/                  # Unit and integration tests
-├── default.nix             # Package build definition
-├── flake.nix              # Flake configuration (packages, apps, modules)
+├── tools.nix               # Manifest: single source of truth for every command
+├── nix/
+│   ├── mk-toolkit.nix      # Builds one wrapped derivation per manifest entry + the package
+│   ├── dispatcher.sh       # `my-toolkit <cmd>` router (execs the sibling in the same bin/)
+│   └── checks.nix          # smoke/dispatch/coverage checks derived from the manifest
+├── default.nix             # 5-line delegator to nix/mk-toolkit.nix
+├── flake.nix              # Flake configuration (packages, apps, checks, modules)
 ├── README.md              # User-facing documentation
 └── CLAUDE.md              # This file - development guide
 ```
@@ -595,25 +600,27 @@ from toolkit_utils import ProxyConfig, SSLConfig, get_requests_kwargs
 ### Test a New Feature
 
 ```bash
-nix develop
+nix flake check                 # builds every tool, runs it in a clean sandbox
+nix run .#new-command -- --help # exercise the built tool directly
 my-toolkit health-check -v
-python3 -m unittest tests/test_toolkit.py
 ```
+
+The dev shell runs the *built* package, not your working copy, so after editing a
+script re-run it via `nix run .#<name>` (or rebuild) to pick up the change.
 
 ### Deploy a Change
 
 ```bash
-# Development testing
-nix develop
-my-toolkit new-command --test
+nix flake check                 # must be green first
 
-# System deployment
-sudo nixos-rebuild switch
+# /etc/nixos pins this repo as a `path:` flake input, so the system only sees a
+# change after the input is re-locked. The `update-toolkit` alias does both:
+update-toolkit                  # = sudo nix flake lock /etc/nixos --update-input my-toolkit && sudo nixos-rebuild switch
 ```
 
 ---
 
-**Last Updated**: 2026-01-25
-**Document Version**: 1.0.0
+**Last Updated**: 2026-10-29
+**Document Version**: 1.1.0 (manifest-driven build)
 
 This document should be updated whenever new patterns are established or conventions change.
