@@ -58,6 +58,8 @@
                 requests
                 python-docx
                 subliminal
+                bleak
+                pillow
               ]))
             ];
 

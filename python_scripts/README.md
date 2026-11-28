@@ -447,6 +447,45 @@ Usage:
 python txt-to-docx.py /path/to/directory
 ```
 
+### [thermal-print.py](./thermal-print.py)
+
+Prints an image on the MXW01 ("Fun Print") Bluetooth LE thermal printer: 48 mm tape, 384 dots across at 8 dots/mm, any length. A building block: anything that can produce a PNG (a script, a server, an agent) can print it.
+
+Dependencies:
+- bleak, pillow (Python)
+- bluez (`bluetoothctl`) and systemd (`busctl`)
+- bluetoothd with `Experimental = true` (NixOS: `hardware.bluetooth.settings.General.Experimental = true`). Without it the LE connection cannot be forced and every print fails to connect.
+
+Usage:
+```bash
+thermal-print label.png                     # image already 384 px wide
+thermal-print label.png --copies 2
+thermal-print label.png --rotate 90         # a 272x384 label printed across the tape
+thermal-print photo.jpg --fit               # scale and dither anything to 384 wide
+some-tool --png | thermal-print -           # image from stdin
+thermal-print label.png --dry-run out.png   # write what would print, no paper
+```
+
+Options:
+- `-n, --copies`: copies, printed back to back in one Bluetooth session
+- `-r, --rotate`: 0/90/180/270 degrees clockwise, before the width check
+- `--fit`: scale to 384 px wide and dither; without it a wrong width is refused, because scaling ruins small text
+- `--printer ADDR` / `--name`: which printer; by default the first one advertising as `MXW01`
+- `--retries`: retries after a failed job (default 1; a just-woken printer sometimes refuses its first)
+- `--dry-run OUT.png`: write the printer-ready image instead of printing
+
+Exit codes: 0 printed, 1 printer problem, 2 bad input.
+
+From Python, skip the CLI:
+```python
+import asyncio, mxw01
+from PIL import Image
+img = mxw01.prepare(Image.open("label.png"), rotate=90)
+asyncio.run(mxw01.print_images([img, img]))
+```
+
+Note: the printer takes one connection, so close the phone's Fun Print app first. A blank print with no error means the roll is in backwards. The status reply (battery, paper) is not decoded yet.
+
 ## Adding New Scripts
 
 To add a new script to this collection:

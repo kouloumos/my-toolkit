@@ -129,6 +129,7 @@ my-toolkit torrent-cleanup 1
 - **[`txt-to-docx`](./python_scripts/txt-to-docx.py)**: Converts text files to DOCX format
 - **[`worktree`](./python_scripts/worktree.py)**: Manage git worktrees (create, teardown, land, list)
 - **[`wt`](./python_scripts/wt.py)**: Quick worktree launcher with progressive prompting
+- **[`thermal-print`](./python_scripts/thermal-print.py)**: Prints an image on the MXW01 Bluetooth thermal printer; the driver ([`mxw01.py`](./python_scripts/mxw01.py)) can be imported by other scripts
 
 #### Quick Worktree Launcher
 

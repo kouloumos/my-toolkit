@@ -85,6 +85,13 @@
     app = true;
     summary = "Convert a text file to .docx";
   };
+  thermal-print = {
+    lang = "python";
+    src = ./python_scripts/thermal-print.py;
+    runtimeInputs = p: [ p.bluez p.systemd ];   # bluetoothctl, busctl: force the LE connection
+    app = true;
+    summary = "Print an image on the MXW01 Bluetooth thermal printer";
+  };
   health-check = {
     lang = "python";
     src = ./python_scripts/health-check.py;

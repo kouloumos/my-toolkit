@@ -8,6 +8,7 @@ let
   # Always built via the flake's pinned nixpkgs, where subliminal is not broken.
   pythonEnv = pkgs.python313.withPackages (ps: with ps; [
     requests python-docx subliminal certifi
+    bleak pillow   # thermal-print (mxw01.py)
   ]);
 
   # Directory holding the shared Python modules + all entry scripts.
