@@ -3,6 +3,10 @@
 # Configuration
 DOWNLOAD_DIR="${TORRENT_DOWNLOAD_DIR:-$HOME/Downloads/torrents}"
 AUTO_SUBTITLES="${TORRENT_AUTO_SUBTITLES:-true}"
+# Toolkit-owned transmission config dir. Its settings.json sets a seed ratio
+# limit of 0, so transmission stops the torrent as soon as it completes and
+# transmission-cli exits instead of seeding forever.
+TRANSMISSION_CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/my-toolkit/transmission"
 
 show_help() {
     cat << EOF
@@ -45,29 +49,22 @@ find_video_files() {
     find "$dir" -type f \( -iname "*.mkv" -o -iname "*.mp4" -o -iname "*.avi" -o -iname "*.mov" -o -iname "*.wmv" -o -iname "*.flv" -o -iname "*.webm" \) 2>/dev/null
 }
 
-snapshot_directory() {
-    local dir="$1"
-    # List top-level entries (files and dirs) sorted, one per line
-    if [ -d "$dir" ]; then
-        ls -1 "$dir" 2>/dev/null
-    fi
+write_transmission_settings() {
+    mkdir -p "$TRANSMISSION_CONFIG_DIR"
+    # Drop per-torrent state from earlier runs. If transmission remembers a
+    # torrent as complete it treats the start as a manual restart and disables
+    # the seed ratio ("Restarted manually -- disabling its seed ratio"), so it
+    # would seed forever. Without it, data on disk is re-verified (partial
+    # pieces are kept), the torrent completes, and the ratio stops it.
+    rm -rf "$TRANSMISSION_CONFIG_DIR/resume" "$TRANSMISSION_CONFIG_DIR/torrents"
+    # Rewritten on every run: transmission-cli saves its full settings on exit,
+    # and this keeps the no-seeding keys authoritative.
+    cat > "$TRANSMISSION_CONFIG_DIR/settings.json" << EOF
+{
+    "ratio-limit-enabled": true,
+    "ratio-limit": 0
 }
-
-detect_new_entry() {
-    local dir="$1"
-    local before_snapshot="$2"
-    local after_snapshot
-    after_snapshot=$(snapshot_directory "$dir")
-
-    # Find entries in after that aren't in before
-    local new_entry=""
-    echo "$after_snapshot" | while IFS= read -r entry; do
-        [ -z "$entry" ] && continue
-        if ! echo "$before_snapshot" | grep -qxF "$entry"; then
-            echo "$entry"
-            return
-        fi
-    done
+EOF
 }
 
 download_torrent() {
@@ -83,13 +80,24 @@ download_torrent() {
     # Create download directory if it doesn't exist
     mkdir -p "$download_dir"
 
-    # Snapshot directory contents before download
-    local before_snapshot
-    before_snapshot=$(snapshot_directory "$download_dir")
+    write_transmission_settings
+
+    # Finish hook: transmission runs it on completion with the torrent's exact
+    # location in TR_TORRENT_DIR / TR_TORRENT_NAME.
+    local hook path_file
+    hook=$(mktemp) || return 1
+    path_file=$(mktemp) || { rm -f "$hook"; return 1; }
+    cat > "$hook" << EOF
+#!/bin/sh
+printf '%s/%s\n' "\$TR_TORRENT_DIR" "\$TR_TORRENT_NAME" > "$path_file"
+EOF
+    chmod +x "$hook"
 
     # Build transmission-cli command
     local cmd="transmission-cli"
+    cmd="$cmd -g \"$TRANSMISSION_CONFIG_DIR\""
     cmd="$cmd -w \"$download_dir\""
+    cmd="$cmd -f \"$hook\""
 
     if [ "$watch" = "false" ]; then
         cmd="$cmd -D"  # Run in background without progress display
@@ -97,26 +105,24 @@ download_torrent() {
 
     cmd="$cmd \"$torrent\""
 
-    # Execute download
-    if eval "$cmd"; then
+    # Execute download. transmission-cli exits 0 both when the seed ratio stops
+    # the finished torrent and when it is interrupted (Ctrl+C), so completion is
+    # decided by whether the finish hook ran.
+    eval "$cmd"
+    local cli_exit=$?
+    local finished_path
+    finished_path=$(cat "$path_file" 2>/dev/null)
+    rm -f "$hook" "$path_file"
+
+    if [ "$cli_exit" -eq 0 ] && [ -n "$finished_path" ]; then
         echo ""
         echo "Download completed successfully!"
-
-        # Detect what transmission created
-        local new_entry
-        new_entry=$(detect_new_entry "$download_dir" "$before_snapshot")
-
-        if [ -n "$new_entry" ]; then
-            echo "TORRENT_DOWNLOAD_PATH=$download_dir/$new_entry"
-        else
-            # Fallback: no new entry detected (maybe it already existed)
-            echo "TORRENT_DOWNLOAD_PATH=$download_dir"
-        fi
-
+        echo "TORRENT_DOWNLOAD_PATH=$finished_path"
+        DOWNLOADED_PATH="$finished_path"
         return 0
     else
         echo ""
-        echo "Download failed!"
+        echo "Download did not complete."
         return 1
     fi
 }
@@ -219,21 +225,11 @@ main() {
     # Check dependencies
     check_dependencies
 
-    # Download torrent - capture output to extract actual path
-    local download_output
-    download_output=$(download_torrent "$torrent" "$download_dir" "$watch" 2>&1 | tee /dev/stderr)
-    local download_exit=$?
-
-    if [ $download_exit -eq 0 ]; then
-        # Extract actual download path from output
-        local actual_path
-        actual_path=$(echo "$download_output" | grep "^TORRENT_DOWNLOAD_PATH=" | tail -1 | cut -d= -f2-)
-
-        # Use actual path for subtitles if available, otherwise fall back to download_dir
-        local subtitle_search_dir="${actual_path:-$download_dir}"
-
+    # Run directly (not in a pipeline) so its exit status is what we test and
+    # DOWNLOADED_PATH, set on success, is visible here.
+    if download_torrent "$torrent" "$download_dir" "$watch"; then
         if [ "$auto_subs" = "true" ]; then
-            auto_find_subtitles "$subtitle_search_dir"
+            auto_find_subtitles "$DOWNLOADED_PATH"
         fi
         exit 0
     else
